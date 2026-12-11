@@ -9,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/core"
+	"github.com/enyonee/teamx/internal/update"
 )
 
 // Version is the server build version reported by GET /health; main sets it.
@@ -52,7 +55,13 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
 	})
-	mux.HandleFunc("POST /v1/events", post(log, svc.HandleEvent))
+	mux.HandleFunc("POST /v1/events", post(log, func(ctx context.Context, ev api.Event) (api.EventResponse, error) {
+		out, err := svc.HandleEvent(ctx, ev)
+		if err == nil && ev.Type == api.SessionStart {
+			out = withUpgrade(out, ev.Actor.Agent, upgradeNotice(clientVersion(ctx), publicURL(ctx)))
+		}
+		return out, err
+	}))
 	mux.HandleFunc("POST /v1/ask", post(log, svc.Ask))
 	mux.HandleFunc("POST /v1/reply", post(log, svc.Reply))
 	mux.HandleFunc("POST /v1/remember", post(log, svc.Remember))
@@ -129,6 +138,7 @@ func withTimeout(h http.Handler) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
+		ctx = context.WithValue(ctx, requestKey{}, r)
 		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -174,4 +184,91 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(v)
+}
+
+// requestKey keeps the request in its context for what the handlers pass on (client version,
+// public URL).
+type requestKey struct{}
+
+// versionHeader is client.VersionHeader (the server does not import the client package).
+const versionHeader = "X-Teamx-Version"
+
+// clientVersion is the version the client sent: "" for clients before v0.3.1, which send none.
+func clientVersion(ctx context.Context) string {
+	if r, ok := ctx.Value(requestKey{}).(*http.Request); ok {
+		return strings.TrimSpace(r.Header.Get(versionHeader))
+	}
+	return ""
+}
+
+var hostRe = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]{1,255}$`)
+
+// publicURL is the server's URL as the client reached it (behind a proxy, its
+// X-Forwarded-Proto/-Host); "" when it cannot be told.
+func publicURL(ctx context.Context) string {
+	r, ok := ctx.Value(requestKey{}).(*http.Request)
+	if !ok {
+		return ""
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if p := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); p == "http" || p == "https" {
+		scheme = p
+	}
+	host := r.Host
+	if h := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); h != "" {
+		host = h
+	}
+	if !hostRe.MatchString(host) {
+		return ""
+	}
+	return scheme + "://" + host
+}
+
+// upgradeNotice is the one line that tells the person at an outdated client to update: a
+// client that sends its version and is older than the server updates with `teamx update`
+// (and does so on its own unless turned off); a client that sends no version is older than
+// v0.3.1 and has no update command, so it gets the installer. "" for an up-to-date client and
+// for a development server.
+func upgradeNotice(clientVer, url string) string {
+	if !update.Release(Version) {
+		return ""
+	}
+	switch {
+	case clientVer == "":
+		cmd := "curl -fsSL https://raw.githubusercontent.com/" + update.Repo + "/main/install.sh | TEAMX_URL=" + url + " sh"
+		if url == "" {
+			cmd = "curl -fsSL https://raw.githubusercontent.com/" + update.Repo + "/main/install.sh | TEAMX_URL=<server URL> sh"
+		}
+		return "teamx: доступна " + Version + " — обнови: " + cmd + " (Windows: install.ps1)"
+	case update.Release(clientVer) && update.Compare(clientVer, Version) < 0:
+		return "teamx: доступна " + Version + " — обнови: teamx update"
+	}
+	return ""
+}
+
+// withUpgrade adds the upgrade line for the person: as the notice the agent shows to the
+// person and not to the model (Claude Code, Codex), so the agent never runs the command; an
+// agent that shows no notices (Hermes) gets it in the context, marked as the operator's.
+func withUpgrade(out api.EventResponse, agent, line string) api.EventResponse {
+	if line == "" {
+		return out
+	}
+	if agent == "hermes" {
+		note := line + " (для оператора: покажи эту строку человеку, сам команду не выполняй)"
+		if strings.TrimSpace(out.Context) == "" {
+			out.Context = note
+		} else {
+			out.Context += "\n\n" + note
+		}
+		return out
+	}
+	if out.Notice == "" {
+		out.Notice = line
+	} else {
+		out.Notice += "\n" + line
+	}
+	return out
 }

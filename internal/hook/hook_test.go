@@ -31,6 +31,8 @@ var flushers int
 
 var notifiers atomic.Int64
 
+var updaters atomic.Int64
+
 // TestMain keeps hooks away from the user's spool and never execs the test binary as a flusher.
 func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "teamx-spool-")
@@ -41,6 +43,7 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("TEAMX_QUIET")
 	spool.StartFlusher = func() error { flushers++; return nil }
 	hook.StartNotifier = func() error { notifiers.Add(1); return nil }
+	hook.StartUpdater = func() error { updaters.Add(1); return nil }
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

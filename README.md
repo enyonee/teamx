@@ -21,6 +21,7 @@ One static binary does everything:
 | `teamx uninstall --agent <agent> [--scope user\|project] [--project-dir DIR] [--dry-run]` | remove exactly that |
 | `teamx healthcheck [--url URL]` | exit 0 when `GET /health` answers 200 (used by the compose healthcheck); prints the URL and where it came from, the server version and the latency, or what failed (DNS, refused, timeout, HTTP status) with a hint |
 | `teamx spool flush` | deliver events queued locally by short-lived hooks (Codex `SessionEnd`) |
+| `teamx update [--check]` | replace the binary with the latest release, not past the server's version; also runs on its own at most every 6 h ([Updates](#updates)) |
 | `teamx version` | print the version (also in `GET /health`) |
 
 ## How it works
@@ -123,6 +124,37 @@ Fallback with a Go toolchain: `go install github.com/enyonee/teamx/cmd/teamx@lat
 Uninstall: `teamx uninstall --agent claude` (and `codex`, `hermes`), then delete the binary
 (`rm ~/.local/bin/teamx`) and, if you want, the client config (see `TEAMX_CONFIG`).
 
+### Updates
+
+From v0.3.1 the client updates itself; the install command is needed once.
+
+- `teamx update` replaces the binary with the latest release, never past the server's
+  version (a client ahead of its server may send what the server does not understand). It
+  uses the source and the check of `install.sh`: the archive for this OS/arch from GitHub
+  releases, its sha256 against `checksums.txt` (a mismatch stops the update and leaves the
+  binary as it was). The new binary is written beside the old one, run once (`version`) and
+  renamed over it, so the path always holds a whole binary; on Windows the running
+  `teamx.exe` is renamed to `teamx.exe.old-<time>` first and removed on a later run. When the
+  new release writes hooks differently (`adapter.HooksFormat`), it re-runs `install` for the
+  agents already wired, with a backup of each changed file; otherwise agent configs are not
+  touched. `teamx update --check` only reports the versions.
+- Automatically: a session start (the SessionStart hook) starts a detached `teamx update
+  --auto` at most every 6 hours and does not wait for it, so hooks are not slower. It reads
+  the server's version from `GET /health` and the latest release, updates only up to the
+  server's version (and not at all when the server's version is unknown) and logs to
+  `update.log` in the state directory. Turn it off with `TEAMX_AUTOUPDATE=0` or
+  `"autoupdate": false` in the client config. `teamx doctor` shows the version, the last check
+  and the last error.
+- A binary outside your home directory (a package manager, `/usr/bin`) or in a directory you
+  cannot write is never replaced; `teamx doctor` says so and how to update it.
+- The client sends its version (`X-Teamx-Version`) with every request. When a session starts
+  on a client older than the server, the server adds one line for the person (shown by Claude
+  Code and Codex as a message to the person, not to the model; Hermes shows no such messages,
+  so there it goes into the context marked for the operator): `teamx: доступна vX — обнови:
+  teamx update`. Clients before v0.3.1 send no version and have no `update`: they get the
+  install command with the server's URL instead. Restart running agents after an update to
+  load the new MCP server.
+
 ### Windows
 
 PowerShell 5.1 or 7, no administrator rights:
@@ -222,7 +254,7 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_URL` | server URL for hooks and MCP (default: config file written by `install`, else `http://127.0.0.1:8765`) |
 | `TEAMX=off` | disable the hooks |
 | `TEAMX_USER_NAME`, `TEAMX_USER_EMAIL`, `TEAMX_HOST`, `TEAMX_REPO`, `TEAMX_TASK` | identity overrides |
-| `TEAMX_CONFIG` | path of the client config file (`url`, `private_repos`, `private_paths`, `private`, `quiet`, `notify`, `user_name`, `user_email`; default `~/.config/teamx/config.json`, on Windows `%APPDATA%\teamx\config.json`) |
+| `TEAMX_CONFIG` | path of the client config file (`url`, `private_repos`, `private_paths`, `private`, `quiet`, `notify`, `user_name`, `user_email`, `autoupdate`; default `~/.config/teamx/config.json`, on Windows `%APPDATA%\teamx\config.json`) |
 | `TEAMX_PRIVATE=1` | private session: reads the team's context, publishes nothing (see Private mode) |
 | `TEAMX_QUIET=1` | quiet mode for every session (as `"quiet": true` in the config; see Quiet mode) |
 | `TEAMX_NOTIFY=0` | no desktop notifications of new questions and answers (as `"notify": false` in the config) |
@@ -230,6 +262,8 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_WS_MAX_CONNS` | server: WebSocket connections per process (default 2000) |
 | `TEAMX_STATE_DIR` | small client state: follow state, quiet and private sessions, warned files, notification marks (default `~/.local/state/teamx/state`, on Windows `%LOCALAPPDATA%\teamx\state`) |
 | `TEAMX_SPOOL` | local outbox of deferred hook events (default `~/.local/state/teamx/spool`, on Windows `%LOCALAPPDATA%\teamx\spool`) |
+| `TEAMX_AUTOUPDATE=0` | no automatic updates (as `"autoupdate": false` in the config; see Updates) |
+| `TEAMX_RELEASES_URL` | release source of `teamx update` (default `https://github.com/enyonee/teamx/releases`; mirrors) |
 | `TEAMX_LOG` | append one JSON line per hook run (agent, event, duration, ok) to this file |
 
 Docker compose reads `POSTGRES_PASSWORD`, `TEAMX_BIND` and `TEAMX_PORT` from `.env`.

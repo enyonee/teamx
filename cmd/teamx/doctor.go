@@ -19,6 +19,7 @@ import (
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
 	"github.com/enyonee/teamx/internal/spool"
+	"github.com/enyonee/teamx/internal/update"
 )
 
 // check is one line of the doctor report.
@@ -102,8 +103,51 @@ func runDoctor(cwd string, timeout time.Duration) []check {
 	for _, a := range []string{"claude", "codex", "hermes"} {
 		checks = append(checks, checkAgent(a, cwd)...)
 	}
-	checks = append(checks, checkSpool(), checkBreaker())
+	checks = append(checks, checkSpool(), checkBreaker(), checkUpdate(time.Now()))
 	return checks
+}
+
+// ---------------------------------------------------------------- update
+
+// checkUpdate reports this binary's version, whether it updates itself, the last automatic or
+// manual check and the last update error.
+func checkUpdate(now time.Time) check {
+	dir := spool.StateDir()
+	st := update.Load(dir)
+	detail := "teamx " + version
+	if !update.Release(version) {
+		return ok("update", detail+": development build, does not update itself")
+	}
+	exe, err := update.Executable()
+	if err == nil {
+		detail += " at " + exe
+		if werr := update.Writable(exe); werr != nil {
+			return warn("update", detail+": "+strings.TrimPrefix(werr.Error(), update.ErrManaged.Error()+": ")+"; teamx does not update itself",
+				"update it the way it was installed, or reinstall to your home directory: "+installHint())
+		}
+	}
+	if update.Enabled(client.LoadConfig().AutoUpdate) {
+		detail += "; automatic update on (at most every " + update.Interval.String() + ")"
+	} else {
+		detail += "; automatic update off (TEAMX_AUTOUPDATE=0 or \"autoupdate\": false)"
+	}
+	if st.CheckedAt.IsZero() {
+		return ok("update", detail+"; not checked yet")
+	}
+	detail += fmt.Sprintf("; last check %s (%s ago)", st.CheckedAt.Local().Format("2006-01-02 15:04"), now.Sub(st.CheckedAt).Round(time.Minute))
+	if st.Latest != "" {
+		detail += ", latest release " + st.Latest
+	}
+	if st.Server != "" {
+		detail += ", server " + st.Server
+	}
+	if st.Result != "" {
+		detail += ": " + st.Result
+	}
+	if st.Error != "" {
+		return warn("update", detail+"; error: "+st.Error, "see "+update.LogPath(dir)+"; run `teamx update` to retry now")
+	}
+	return ok("update", detail)
 }
 
 // ---------------------------------------------------------------- server

@@ -29,6 +29,7 @@ import (
 	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
 	"github.com/enyonee/teamx/internal/spool"
+	"github.com/enyonee/teamx/internal/update"
 )
 
 // maxInput bounds the hook JSON; Hermes sends the whole conversation with every turn.
@@ -120,6 +121,9 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 	}
 	if evs[0].Type != api.Touch {
 		rememberSession(a.Name(), evs[0].SessionID, evs[0].Cwd) // for `teamx quiet` without --session
+	}
+	if evs[0].Type == api.SessionStart {
+		autoUpdate(time.Now())
 	}
 	if dn, ok := a.(adapter.DesktopNotifier); ok && dn.DesktopNotify(native) && !Quiet(evs[0].SessionID) {
 		_ = StartNotifier() // best effort: no notifier only means no desktop notifications
@@ -255,6 +259,22 @@ func frame(ctx string, quiet bool, session string) string {
 		rule = frameRuleQuiet
 	}
 	return frameOpen + "\n" + framePreamble + rule + "\n" + privateHint(session) + "\n\n" + ctx + "\n" + frameClose
+}
+
+// StartUpdater starts the detached `teamx update --auto`, which checks the server's and the
+// latest release's versions and updates the binary; the hook does not wait for it. Tests
+// replace it.
+var StartUpdater = func() error { return spool.Detach("update", "--auto") }
+
+// autoUpdate starts the automatic update check at most once per update.Interval: the hook
+// itself only reads and writes a small state file, the network work runs detached.
+func autoUpdate(now time.Time) {
+	if !update.Release(client.Version) || !update.Enabled(client.LoadConfig().AutoUpdate) {
+		return
+	}
+	if update.Claim(spool.StateDir(), now) {
+		_ = StartUpdater() // best effort: the next claim retries after the interval
+	}
 }
 
 // exePath is the teamx binary that runs this hook; tests replace it.

@@ -18,6 +18,13 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 )
 
+// Version is this client's build version; main sets it. Every request names it in the
+// VersionHeader, so the server can tell an outdated client to update.
+var Version = "dev"
+
+// VersionHeader carries the client's version on every request (clients before v0.3.1 send none).
+const VersionHeader = "X-Teamx-Version"
+
 // DefaultURL is used when neither TEAMX_URL nor the config file names a server.
 const DefaultURL = "http://127.0.0.1:8765"
 
@@ -42,6 +49,9 @@ type Config struct {
 	// user.email (TEAMX_USER_NAME / TEAMX_USER_EMAIL override them); `teamx whoami --set-...`.
 	UserName  string `json:"user_name,omitempty"`
 	UserEmail string `json:"user_email,omitempty"`
+	// AutoUpdate false turns off the automatic update of the binary (as TEAMX_AUTOUPDATE=0
+	// does); unset means on.
+	AutoUpdate *bool `json:"autoupdate,omitempty"`
 }
 
 // NotifyOn reports whether desktop notifications are on: TEAMX_NOTIFY=0/off/false/no or
@@ -126,6 +136,9 @@ func SaveConfig(c Config) (string, error) {
 			if c.UserEmail == "" {
 				c.UserEmail = prev.UserEmail
 			}
+			if c.AutoUpdate == nil {
+				c.AutoUpdate = prev.AutoUpdate
+			}
 		}
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
@@ -203,6 +216,8 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set(VersionHeader, Version)
+	req.Header.Set("User-Agent", "teamx/"+Version)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

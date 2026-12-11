@@ -10,6 +10,7 @@
 //	teamx now|ask|inbox|reply|remember           the team from a terminal (for people)
 //	teamx watch | standup | doctor               live feed, digest per person, setup check
 //	teamx quiet on|off|status                    stop a session (or all) reacting to teammates
+//	teamx update [--check]                       replace this binary with the latest release
 package main
 
 import (
@@ -39,6 +40,7 @@ import (
 	"github.com/enyonee/teamx/internal/mcp"
 	"github.com/enyonee/teamx/internal/server"
 	"github.com/enyonee/teamx/internal/spool"
+	"github.com/enyonee/teamx/internal/update"
 )
 
 // version is set at release build time (-X main.version=...); a `go install …@vX.Y.Z` build
@@ -77,6 +79,7 @@ Usage:
   teamx standup [--since 24h] [--repo R] [--all] [--user U] [--json]
   teamx search <words…> [--repo R] [--limit N] [--json]  search the team's decisions and session summaries
   teamx doctor [--json]                                  check server, hooks, MCP, identity, spool (exit 1 on fail)
+  teamx update [--check]                                 update this binary to the latest release (not past the server's version)
   teamx version
 
 Environment:
@@ -92,6 +95,9 @@ Environment:
   TEAMX_NOTIFY=0      no desktop notifications (as "notify": false in the config)
   TEAMX_PUSH=0        inbox --follow and watch poll instead of using the server's WebSocket
   TEAMX_STATE_DIR     small client state (default ~/.local/state/teamx/state)
+  TEAMX_AUTOUPDATE=0  no automatic updates (as "autoupdate": false in the config); otherwise a
+                      session start checks at most every 6 h and updates in the background
+  TEAMX_RELEASES_URL  release source (default https://github.com/enyonee/teamx/releases)
 `
 
 func main() {
@@ -100,6 +106,13 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	client.Version = version
+	if runtime.GOOS == "windows" && cmd != "serve" {
+		// a running teamx.exe cannot be overwritten: the update renamed it; remove it now
+		if exe, err := update.Executable(); err == nil {
+			update.CleanOld(exe)
+		}
+	}
 	var err error
 	switch cmd {
 	case "serve":
@@ -128,6 +141,8 @@ func main() {
 		os.Exit(doctorCmd(args, os.Stdout, os.Stderr, cwd))
 	case "install", "uninstall":
 		err = installCmd(cmd, args, os.Stdout)
+	case "update":
+		os.Exit(updateCmd(args, os.Stdout, os.Stderr))
 	case "version", "--version":
 		fmt.Println(versionLine())
 	case "help", "-h", "--help":
