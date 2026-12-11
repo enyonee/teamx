@@ -289,7 +289,7 @@ original response is replayed; the same id with other content is `409`).
 |---|---|
 | `GET /health` | liveness + database; `{"ok":true,"version":"…"}` |
 | `POST /v1/events` | event → `{"context": "..."}` to inject |
-| `GET /v1/now?repo=&task=` | session cards |
+| `GET /v1/now?repo=&task=` | session cards; a closed session in which nothing happened (opened and closed without a prompt) is not listed, here or in the digest and the standup |
 | `GET /v1/people` | known teammates |
 | `GET /v1/search?q=&repo=&limit=` | full-text search over decisions/findings/lessons and session summaries, all repositories unless `repo` is given |
 | `POST /v1/ask` | ask a teammate: stored-context answer now, live answer later |

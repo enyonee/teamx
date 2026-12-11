@@ -185,6 +185,15 @@ type session struct {
 const sessionCols = `id,user_key,user_name,agent,host,repo,task,cwd,goal,plan,progress,status,
 	started_at,heartbeat_at,ended_at,event_cursor,cursor_tx::text,seen_tx::text[],turns`
 
+// sessionShown leaves out the closed sessions in which nothing happened, such as an old
+// conversation resumed only to look at it: they tell the team nothing and would take the place
+// of real ones in the bounded lists. A live session always counts, and so does a closed one
+// that left anything but its start and end (a prompt, a turn, a subagent, a decision, an edit).
+// For queries that read FROM sessions without an alias.
+const sessionShown = `(sessions.status='active' OR sessions.turns>0
+	OR EXISTS (SELECT 1 FROM events e WHERE e.session_id=sessions.id AND e.kind NOT IN ('session_start','session_end'))
+	OR EXISTS (SELECT 1 FROM touches t WHERE t.session_id=sessions.id))`
+
 func scanSession(row pgx.Row) (*session, error) {
 	var x session
 	err := row.Scan(&x.ID, &x.UserKey, &x.UserName, &x.Agent, &x.Host, &x.Repo, &x.Task, &x.Cwd, &x.Goal,
@@ -625,7 +634,7 @@ func (s *Service) digest(ctx context.Context, tx pgx.Tx, x *session) (string, st
 	rows, err := tx.Query(ctx, "SELECT "+sessionCols+`, ARRAY(SELECT e.text FROM events e
 		WHERE e.session_id=sessions.id AND e.kind='subagent' ORDER BY e.id DESC LIMIT 3)
 		FROM sessions WHERE repo=$1 AND user_key<>$2
-		AND heartbeat_at > now() - make_interval(hours => $3) ORDER BY heartbeat_at DESC LIMIT 5`,
+		AND heartbeat_at > now() - make_interval(hours => $3) AND `+sessionShown+` ORDER BY heartbeat_at DESC LIMIT 5`,
 		x.Repo, x.UserKey, recentHours)
 	if err != nil {
 		return "", "", err
@@ -1018,7 +1027,7 @@ func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session) (string, s
 
 // Now returns recent session cards, optionally filtered by repository and task.
 func (s *Service) Now(ctx context.Context, repo, task string) (api.NowResponse, error) {
-	sql := "SELECT " + sessionCols + " FROM sessions WHERE heartbeat_at > now() - make_interval(hours => $1)"
+	sql := "SELECT " + sessionCols + " FROM sessions WHERE heartbeat_at > now() - make_interval(hours => $1) AND " + sessionShown
 	args := []any{recentHours}
 	if repo != "" {
 		args = append(args, repo)
@@ -1173,7 +1182,7 @@ func (s *Service) retrieve(ctx context.Context, q db, toUser, question, repo str
 			}
 		}
 	}
-	card, err := scanSession(q.QueryRow(ctx, "SELECT "+sessionCols+" FROM sessions WHERE user_key=$1 ORDER BY heartbeat_at DESC LIMIT 1", toUser))
+	card, err := scanSession(q.QueryRow(ctx, "SELECT "+sessionCols+" FROM sessions WHERE user_key=$1 AND "+sessionShown+" ORDER BY heartbeat_at DESC LIMIT 1", toUser))
 	if err != nil {
 		return nil, nil, err
 	}

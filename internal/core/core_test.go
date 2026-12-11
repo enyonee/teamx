@@ -361,6 +361,7 @@ func TestDigestBoundKeepsInboxCapped(t *testing.T) {
 func TestSweepClosesIdleSessions(t *testing.T) {
 	s := newSvc(t, core.Config{SessionIdle: time.Millisecond})
 	ev(t, s, api.SessionStart, "a1", alice, nil)
+	ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "Move the store to pgx" })
 	time.Sleep(20 * time.Millisecond)
 	if err := s.Sweep(ctx); err != nil {
 		t.Fatal(err)
@@ -443,5 +444,74 @@ func TestInboxNoticeOnce(t *testing.T) {
 	}
 	if r := ev(t, s, api.Prompt, "b1", bob, func(e *api.Event) { e.Text = "w" }); r.Notice != "" {
 		t.Fatalf("answer repeated: %q", r.Notice)
+	}
+}
+
+// A session opened and closed with nothing in between (an old conversation resumed just to
+// look at it) is not history: it must not be listed, nor take the place of a real session in
+// the bounded lists and in the answer to a question.
+func TestEmptyClosedSessionsAreNotListed(t *testing.T) {
+	s := newSvc(t, core.Config{})
+	listed := func() string {
+		t.Helper()
+		now, err := s.Now(ctx, repo, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, x := range now.Sessions {
+			ids = append(ids, x.Session)
+		}
+		return strings.Join(ids, " ")
+	}
+
+	ev(t, s, api.SessionStart, "real", alice, nil)
+	ev(t, s, api.Prompt, "real", alice, func(e *api.Event) { e.Text = "Move the store to pgx" })
+	ev(t, s, api.SessionEnd, "real", alice, nil)
+	for i := range 6 { // more than the digest lists
+		id := fmt.Sprintf("empty%d", i)
+		ev(t, s, api.SessionStart, id, alice, func(e *api.Event) { e.Source = "resume" })
+		if got := listed(); got != id+" real" { // open, the person is there
+			t.Fatalf("a live session without prompts must be listed, got %q", got)
+		}
+		ev(t, s, api.SessionEnd, id, alice, nil)
+	}
+	if got := listed(); got != "real" {
+		t.Fatalf("now: %q", got)
+	}
+	st, err := s.Standup(ctx, time.Hour, repo, "alice")
+	if err != nil || len(st.People) != 1 || len(st.People[0].Sessions) != 1 || st.People[0].Sessions[0].Session != "real" {
+		t.Fatalf("standup: %+v %v", st, err)
+	}
+	if d := ev(t, s, api.SessionStart, "b1", bob, nil).Context; !strings.Contains(d, "goal: Move the store to pgx") ||
+		strings.Contains(d, "session empty") {
+		t.Fatalf("digest:\n%s", d)
+	}
+	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "what are you doing?", Repo: repo})
+	if err != nil || !strings.Contains(ask.AutoAnswer, "goal: Move the store to pgx") {
+		t.Fatalf("ask: %+v %v", ask, err)
+	}
+	ev(t, s, api.SessionEnd, "b1", bob, nil)
+
+	// no prompt was seen (hooks installed mid-session), but the session did something
+	for id, f := range map[string]func(*api.Event){
+		"edited":    func(e *api.Event) { e.Type = api.Touch; e.Paths = []string{"store.go"} },
+		"delegated": func(e *api.Event) { e.Type = api.SubagentDone; e.AgentType = "Explore"; e.Text = "found 3 call sites" },
+		"finished":  func(e *api.Event) { e.Type = api.TurnEnd; e.Text = "Done with the schema." },
+		"decided":   func(e *api.Event) { e.Type = api.Decision; e.Text = "use pgx v5 for the store layer" },
+	} {
+		ev(t, s, api.SessionStart, id, bob, nil)
+		ev(t, s, "", id, bob, f)
+		ev(t, s, api.SessionEnd, id, bob, nil)
+		if got := listed(); !strings.Contains(" "+got+" ", " "+id[:min(len(id), 8)]+" ") {
+			t.Fatalf("session %q left something behind and must be listed, got %q", id, got)
+		}
+	}
+
+	// a prompt in a session that was hidden brings it back
+	ev(t, s, api.Prompt, "empty0", alice, func(e *api.Event) { e.Text = "back" })
+	ev(t, s, api.SessionEnd, "empty0", alice, nil)
+	if got := listed(); !strings.HasPrefix(got, "empty0 ") {
+		t.Fatalf("resumed and used: %q", got)
 	}
 }

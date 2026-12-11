@@ -92,7 +92,7 @@ func (s *Service) Standup(ctx context.Context, window time.Duration, repo, user 
 	// sessions
 	where, args := filter([]any{from}, "repo", "user_key")
 	rows, err := s.pool.Query(ctx, `SELECT id,user_key,user_name,agent,repo,task,goal,progress,status,turns,started_at,heartbeat_at
-		FROM sessions WHERE heartbeat_at >= $1`+where+` ORDER BY heartbeat_at DESC LIMIT `+strconv.Itoa(standupLimit), args...)
+		FROM sessions WHERE heartbeat_at >= $1 AND `+sessionShown+where+` ORDER BY heartbeat_at DESC LIMIT `+strconv.Itoa(standupLimit), args...)
 	if err != nil {
 		return out, err
 	}
