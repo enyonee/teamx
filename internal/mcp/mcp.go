@@ -112,7 +112,7 @@ type Server struct {
 // Without such a record (hooks not installed, a platform where the parent cannot be read) the
 // agent's own variable is used when it sets one (adapter.EnvSessioner).
 func AgentSession(agent string) string {
-	if id := hook.AgentSession(agent, os.Getppid()); id != "" {
+	if id := hook.AgentSession(agent, parentPID()); id != "" {
 		return id
 	}
 	if a, err := adapter.Get(agent); err == nil {
@@ -122,6 +122,9 @@ func AgentSession(agent string) string {
 	}
 	return ""
 }
+
+// parentPID is the agent's process (a variable for tests).
+var parentPID = os.Getppid
 
 func (s *Server) session() string {
 	if s.Session != nil {

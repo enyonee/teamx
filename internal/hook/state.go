@@ -134,6 +134,9 @@ type RecentSession struct {
 // directly or through a shell.
 const hookAncestors = 4
 
+// ancestors lists the processes above the hook (a variable for tests).
+var ancestors = func() []int { return proc.Ancestors(hookAncestors) }
+
 // AgentSession returns the session of agent whose hook ran most recently under process pid (the
 // agent's process: the MCP server's parent), or "" when no hook of agent ran under it. The MCP
 // server cannot see which session calls it; the agent's hooks can, and run under the same
@@ -175,7 +178,7 @@ func rememberSession(agent, session, cwd string) {
 	}
 	list := RecentSessions()
 	now := time.Now().UTC()
-	pids := proc.Ancestors(hookAncestors)
+	pids := ancestors()
 	for _, s := range list {
 		if s.Agent != agent || !slices.ContainsFunc(s.PIDs, func(p int) bool { return slices.Contains(pids, p) }) {
 			continue

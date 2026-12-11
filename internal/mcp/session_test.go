@@ -78,7 +78,10 @@ func TestAgentSession(t *testing.T) {
 		t.Fatalf("codex: %q", got)
 	}
 	now := time.Now().UTC()
-	pp := os.Getppid()
+	const pp = 4241
+	old := parentPID
+	parentPID = func() int { return pp }
+	t.Cleanup(func() { parentPID = old })
 	list := []hook.RecentSession{
 		{Session: "nested", Agent: "claude", Seen: now, PIDs: []int{999999, 999998, pp}},
 		{Session: "after-clear", Agent: "claude", Seen: now.Add(-time.Minute), PIDs: []int{999997, pp}},
