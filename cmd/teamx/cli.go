@@ -16,6 +16,7 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/core"
+	"github.com/enyonee/teamx/internal/guard"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
 	"github.com/enyonee/teamx/internal/redact"
@@ -262,6 +263,9 @@ func (x *cli) ask(args []string) error {
 	}
 	if strings.TrimSpace(out.AutoAnswer) != "" {
 		fmt.Fprintf(x.out, "\nFrom their stored context (not their own words):\n%s\n", indentBlock(out.AutoAnswer, "  "))
+		if out.HasCommand || guard.HasCommand(out.AutoAnswer) {
+			fmt.Fprintln(x.out, guard.CommandLine)
+		}
 	} else {
 		fmt.Fprintln(x.out, "\nNothing in their stored context matches the question.")
 	}

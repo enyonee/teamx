@@ -114,6 +114,7 @@ func (s *Service) InboxItemByID(ctx context.Context, id int64) (InboxItem, error
 	err := s.pool.QueryRow(ctx, inboxSelect+" WHERE id=$1", id).Scan(&x.ID, &x.TS, &x.From, &x.To, &x.Repo,
 		&x.Question, &x.AutoAnswer, &x.Status, &x.Answer, &x.AnsweredAt, &x.ExpiresAt, &x.Hops, &x.TargetSession,
 		&x.FromSession)
+	x.mark()
 	return x, err
 }
 

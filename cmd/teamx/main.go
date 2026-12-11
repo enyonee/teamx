@@ -168,7 +168,7 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", env("TEAMX_ADDR", "127.0.0.1:8765"), "listen address")
 	dbURL := fs.String("database-url", env("TEAMX_DATABASE_URL", os.Getenv("DATABASE_URL")), "Postgres URL")
-	digest := fs.Int("digest-chars", 2500, "size bound of the session-start digest")
+	digest := fs.Int("digest-chars", 3200, "size bound of the session-start digest")
 	ttl := fs.Duration("question-ttl", 24*time.Hour, "an unanswered question expires after this long")
 	hops := fs.Int("max-hops", 4, "longest chain of questions asked while answering questions")
 	idle := fs.Duration("session-idle", 2*time.Hour, "close an active session after this long without events")

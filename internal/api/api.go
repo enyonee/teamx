@@ -160,6 +160,9 @@ type AskResponse struct {
 	Hops                 int      `json:"hops"`
 	ExpiresAt            string   `json:"expires_at"`
 	Note                 string   `json:"note"`
+	// HasCommand: the stored-context answer or a source looks like a command (the note then
+	// carries teamx's warning).
+	HasCommand bool `json:"has_command,omitempty"`
 }
 
 // ReplyRequest answers a question from the inbox.

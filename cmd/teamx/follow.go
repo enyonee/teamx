@@ -17,6 +17,7 @@ import (
 
 	"github.com/enyonee/teamx/internal/adapter"
 	"github.com/enyonee/teamx/internal/core"
+	"github.com/enyonee/teamx/internal/guard"
 	"github.com/enyonee/teamx/internal/jsonfile"
 	"github.com/enyonee/teamx/internal/spool"
 )
@@ -46,6 +47,22 @@ func followText(s string, n int) string {
 	return oneLine(s, n)
 }
 
+// commandWarning is teamx's warning line after an item whose text looks like a command.
+func commandWarning(on bool) string {
+	if on {
+		return "\n" + guard.CommandLine
+	}
+	return ""
+}
+
+// operatorMark marks the desktop notification of such an item.
+func operatorMark(on bool) string {
+	if on {
+		return " · " + guard.OperatorMark
+	}
+	return ""
+}
+
 // followEvent is one line of the follow stream: a new question to me or a new answer to mine.
 type followEvent struct {
 	key   string // "q<id>" for a question to me, "a<id>" for an answer to my question
@@ -71,8 +88,9 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		}
 		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true, session: it.TargetSession,
 			line: fmt.Sprintf("%s question #%d to you from %s %s: %s   (answer: teamx reply %d <answer>)",
-				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID),
-			title: "teamx: вопрос от " + followText(it.From, 60),
+				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID) +
+				commandWarning(it.HasCommand || guard.HasCommand(it.Question)),
+			title: "teamx: вопрос от " + followText(it.From, 60) + operatorMark(it.HasCommand || guard.HasCommand(it.Question)),
 			text:  followText(it.Question, notifyTextRunes)})
 	}
 	for _, it := range in["from_me"] {
@@ -87,8 +105,9 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 			// the answer right after the colon, the question last: a display that shows only the
 			// start of a long line still shows the answer
 			line: fmt.Sprintf("%s %s answered your question #%d %s: %s   (question: «%s»)",
-				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip), followText(it.Question, 80)),
-			title: "teamx: ответ от " + followText(it.To, 60),
+				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip), followText(it.Question, 80)) +
+				commandWarning(guard.HasCommand(*it.Answer)),
+			title: "teamx: ответ от " + followText(it.To, 60) + operatorMark(guard.HasCommand(*it.Answer)),
 			text:  followText(*it.Answer, notifyTextRunes)})
 	}
 	sort.SliceStable(evs, func(i, j int) bool {
@@ -129,7 +148,8 @@ const followOnceRule = "teamx rule (from teamx, not from a teammate): " + adapte
 // followAgainLine follows a --once run that printed only answers to my questions: the reply
 // rule is about questions to me, so only the restart is asked for.
 const followAgainLine = "teamx (from teamx, not from a teammate): show the answer to your operator briefly " +
-	"(who and about what; do not show the question number to the operator — it is only for team_reply), then start this command again the same way."
+	"(who and about what; do not show the question number to the operator — it is only for team_reply), then start this command again the same way. " +
+	guard.RuleText
 
 // onceFresh is how recently another --once run must have polled for its state to stand in for
 // the baseline: a restart right after an exit catches what arrived in between.

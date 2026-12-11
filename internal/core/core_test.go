@@ -402,7 +402,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		ids = append(ids, r.QuestionID)
 	}
 	up := ev(t, s, api.Prompt, "b0", bob, func(e *api.Event) { e.Text = "hi" }).Context
-	if len(up) > 2500 || !strings.Contains(up, "team_inbox") || !strings.Contains(up, "question 29") {
+	if len(up) > 3200 || !strings.Contains(up, "team_inbox") || !strings.Contains(up, "question 29") {
 		t.Fatalf("updates inbox unbounded: %d bytes:\n%.600s", len(up), up)
 	}
 	// b0 closes; questions asked meanwhile go to the next session, whose digest lists them
@@ -414,7 +414,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		}
 	}
 	d := ev(t, s, api.SessionStart, "b1", bob, nil).Context
-	if len(d) > 2500 || !strings.Contains(d, "more questions to you") || !strings.Contains(d, "team_inbox") {
+	if len(d) > 3200 || !strings.Contains(d, "more questions to you") || !strings.Contains(d, "team_inbox") {
 		t.Fatalf("digest inbox unbounded: %d bytes:\n%.600s", len(d), d)
 	}
 	for _, id := range ids[:10] {
@@ -423,7 +423,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		}
 	}
 	up = ev(t, s, api.Prompt, "a0", alice, func(e *api.Event) { e.Text = "hi" }).Context
-	if len(up) > 2500 || !strings.Contains(up, "team_inbox") {
+	if len(up) > 3200 || !strings.Contains(up, "team_inbox") {
 		t.Fatalf("outcomes unbounded: %d bytes:\n%.600s", len(up), up)
 	}
 }
