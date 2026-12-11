@@ -58,7 +58,7 @@ func TestStandup(t *testing.T) {
 	}
 	a, b := by["alice@example.com"], by["bob@example.com"]
 	if len(a.Sessions) != 1 || a.Sessions[0].Goal != "Move the store to pgx" || !strings.Contains(a.Sessions[0].Result, "Done with the schema") ||
-		a.Sessions[0].Task != "main" || len(a.Tasks) != 1 || a.Tasks[0] != "main" {
+		a.Sessions[0].Task != "" || len(a.Tasks) != 0 {
 		t.Fatalf("alice sessions: %+v", a)
 	}
 	if len(a.Decisions) != 1 || !strings.Contains(a.Decisions[0].Text, "use pgx v5") {

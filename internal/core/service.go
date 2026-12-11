@@ -280,6 +280,8 @@ const cronPrefix = "[IMPORTANT: You are running as a scheduled cron job"
 
 // waiting is how long the agent of x has been waiting for its operator's decision (0: it
 // is not): its last turn ended with a question, nothing happened since, it is still open.
+// Only an open session waits, and a waiting session counts as live in the team view: its agent
+// is idle only because it waits for its operator, so a closed session never shows a wait.
 func (s *Service) waiting(x *session) time.Duration {
 	if x == nil || x.WaitingSince == nil || x.Status != "active" || x.HeartbeatAt.After(*x.WaitingSince) {
 		return 0
@@ -1196,7 +1198,7 @@ func (s *Service) Now(ctx context.Context, repo, task string) (api.NowResponse, 
 			return out, err
 		}
 		out.Sessions = append(out.Sessions, api.SessionCard{Session: prefix(x.ID, 8), User: x.UserName, UserKey: x.UserKey,
-			Agent: x.Agent, Repo: x.Repo, Task: x.Task, Live: s.live(x), Status: x.Status, Goal: x.Goal, Plan: x.Plan,
+			Agent: x.Agent, Repo: x.Repo, Task: shownTask(x.Task), Live: s.live(x) || s.waiting(x) > 0, Status: x.Status, Goal: x.Goal, Plan: x.Plan,
 			LatestResult: x.Progress, Turns: x.Turns, Heartbeat: ago(now, x.HeartbeatAt), Waiting: waitingText(s.waiting(x))})
 		if w := s.waiting(x); w > 0 {
 			out.Sessions[len(out.Sessions)-1].WaitingSince = x.WaitingSince.UTC().Format(time.RFC3339)

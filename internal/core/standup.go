@@ -138,10 +138,10 @@ func (s *Service) Standup(ctx context.Context, window time.Duration, repo, user 
 				w = d
 			}
 		}
-		p.Sessions = append(p.Sessions, api.StandupSession{Session: prefix(x.id, 8), Agent: x.agent, Repo: x.repo, Task: x.task,
+		p.Sessions = append(p.Sessions, api.StandupSession{Session: prefix(x.id, 8), Agent: x.agent, Repo: x.repo, Task: shownTask(x.task),
 			Status: x.status, Goal: x.goal, Result: x.progress, Turns: x.turns, Waiting: waitingText(w),
 			Started: x.started.UTC().Format(time.RFC3339), Heartbeat: x.hb.UTC().Format(time.RFC3339)})
-		if x.task != "" && !contains(p.Tasks, x.task) {
+		if !trivialTask(x.task) && !contains(p.Tasks, x.task) {
 			p.Tasks = append(p.Tasks, x.task)
 		}
 	}
@@ -162,7 +162,7 @@ func (s *Service) Standup(ctx context.Context, window time.Duration, repo, user 
 		}
 		p := get(key, name, ts)
 		p.Decisions = append(p.Decisions, api.StandupDecision{Kind: kind, Repo: rp, Task: task, Text: text, When: ts.UTC().Format(time.RFC3339)})
-		if task != "" && !contains(p.Tasks, task) {
+		if !trivialTask(task) && !contains(p.Tasks, task) {
 			p.Tasks = append(p.Tasks, task)
 		}
 	}

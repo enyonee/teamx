@@ -49,9 +49,17 @@ const (
 
 // trivialTasks are default branches: everyone is "on" them, so they make no same-task
 // overlap and no handoff.
-var trivialTasks = []string{"", "main", "master", "develop", "dev", "trunk", "HEAD"}
+var trivialTasks = []string{"", "main", "master", "production", "develop", "dev", "trunk", "HEAD"}
 
 func trivialTask(t string) bool { return slices.Contains(trivialTasks, strings.TrimSpace(t)) }
+
+// shownTask is the task as the team view shows it: a default branch is no task.
+func shownTask(t string) string {
+	if trivialTask(t) {
+		return ""
+	}
+	return t
+}
 
 // cleanPaths normalises touched paths: relative, slash-separated, no "..", deduplicated.
 func cleanPaths(in []string) []string {

@@ -367,7 +367,7 @@ context injection, limitations) lives in [docs/agents.md](docs/agents.md).
 ## Development
 
 ```sh
-docker run -d --name teamx-pg -e POSTGRES_USER=teamx -e POSTGRES_PASSWORD=test -p 127.0.0.1:5432:5432 postgres:17-alpine
+docker run -d --name teamx-pg -e POSTGRES_USER=teamx -e POSTGRES_PASSWORD=test -p 127.0.0.1:5432:5432 pgvector/pgvector:pg17
 export TEAMX_TEST_DATABASE_URL=postgres://teamx:test@127.0.0.1:5432/teamx
 test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
 ```

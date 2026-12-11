@@ -54,6 +54,8 @@ type followEvent struct {
 	line  string
 	title string // the desktop notification
 	text  string
+	// question: a question to me (the reply rule applies), not an answer to mine
+	question bool
 }
 
 // followEvents lists what the inbox holds that the follow stream reports: open questions to
@@ -64,7 +66,7 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		if it.Status != "pending" && it.Status != "delivered" {
 			continue
 		}
-		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS,
+		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true,
 			line: fmt.Sprintf("%s question #%d to you from %s %s: %s   (answer: teamx reply %d <answer>)",
 				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID),
 			title: "teamx: вопрос от " + followText(it.From, 60),
@@ -113,6 +115,11 @@ const followQuietLine = followPrefix + " quiet mode is on: inbox follow stops an
 // its background command): teamx's own rule, not a teammate's message.
 const followOnceRule = "teamx rule (from teamx, not from a teammate): " + adapter.ReplyRule +
 	" Then start this command again the same way."
+
+// followAgainLine follows a --once run that printed only answers to my questions: the reply
+// rule is about questions to me, so only the restart is asked for.
+const followAgainLine = "teamx (from teamx, not from a teammate): show the answer to your operator briefly " +
+	"(who, about what, #id), then start this command again the same way."
 
 // onceFresh is how recently another --once run must have polled for its state to stand in for
 // the baseline: a restart right after an exit catches what arrived in between.
@@ -173,7 +180,7 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err := x.c.Do(cctx, "GET", path, nil, &in)
 		cancel()
-		printed := 0
+		printed, questions := 0, 0
 		switch {
 		case ctx.Err() != nil:
 			return nil
@@ -200,6 +207,9 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 			for _, ev := range followEvents(in) {
 				if baseline && !seen[ev.key] {
 					fmt.Fprintln(x.out, ev.line)
+					if ev.question {
+						questions++
+					}
 					if o.notify != nil && o.notify() {
 						notifyOnce(o.stateDir, me.Key()+"\x00"+x.c.URL, ev.key, ev.title, ev.text)
 					}
@@ -213,7 +223,11 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 			}
 		}
 		if o.once && printed > 0 {
-			fmt.Fprintln(x.errw, followOnceRule) // stdout stays the news alone
+			if questions > 0 { // the rule is about questions to me, not answers to mine
+				fmt.Fprintln(x.errw, followOnceRule) // stdout stays the news alone
+			} else {
+				fmt.Fprintln(x.errw, followAgainLine)
+			}
 			return nil
 		}
 		select {

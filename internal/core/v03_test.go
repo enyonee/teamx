@@ -155,7 +155,8 @@ func TestWaitingForDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	now, _ := s.Now(ctx, repo, "")
-	if !strings.Contains(now.Sessions[0].Waiting, "agent waits for a decision 20 min") || now.Sessions[0].WaitingSince == "" {
+	if !strings.Contains(now.Sessions[0].Waiting, "agent waits for a decision 20 min") || now.Sessions[0].WaitingSince == "" ||
+		!now.Sessions[0].Live {
 		t.Fatalf("%+v", now.Sessions[0])
 	}
 	d := ev(t, s, api.SessionStart, "b1", bob, nil).Context
@@ -164,6 +165,14 @@ func TestWaitingForDecision(t *testing.T) {
 	if st.People[0].Sessions[0].Waiting == "" {
 		t.Fatalf("standup: %+v", st.People[0].Sessions[0])
 	}
+	// a closed session waits for nobody and is not live
+	_, _ = pool.Exec(ctx, `UPDATE sessions SET status='ended' WHERE id='a1'`)
+	for _, c := range mustNow(t, s).Sessions {
+		if c.Session == "a1" && (c.Waiting != "" || c.WaitingSince != "" || c.Live) {
+			t.Fatalf("closed session still waits: %+v", c)
+		}
+	}
+	_, _ = pool.Exec(ctx, `UPDATE sessions SET status='active' WHERE id='a1'`)
 	// the next prompt ends the wait; a turn without a question does not start one
 	ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "yes" })
 	ev(t, s, api.TurnEnd, "a1", alice, func(e *api.Event) { e.Text = "Dropped it.\n\nAll green." })
@@ -330,5 +339,48 @@ func TestSemanticMemory(t *testing.T) {
 	}
 	if err := plain.EmbedPending(ctx); err != nil {
 		t.Fatalf("nothing pending, no call expected: %v", err)
+	}
+}
+
+func mustNow(t *testing.T, s *core.Service) api.NowResponse {
+	t.Helper()
+	now, err := s.Now(ctx, repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return now
+}
+
+// Default branches (main, master, production …) are no task: the team view shows none and a
+// second session on them is not "already in work".
+func TestDefaultBranchesAreNoTask(t *testing.T) {
+	s := newSvc(t, core.Config{})
+	for _, br := range []string{"LFS-77", "master", "production"} {
+		ev(t, s, api.SessionStart, "a-"+br, alice, func(e *api.Event) { e.Task = br })
+		ev(t, s, api.Prompt, "a-"+br, alice, func(e *api.Event) { e.Text = "work on " + br })
+		d := ev(t, s, api.SessionStart, "b-"+br, bob, func(e *api.Event) { e.Task = br }).Context
+		ev(t, s, api.Prompt, "b-"+br, bob, func(e *api.Event) { e.Text = "more on " + br })
+		if strings.Contains(d, "already in work") != (br == "LFS-77") {
+			t.Fatalf("%s: task in progress line wrong:\n%s", br, d)
+		}
+	}
+	for _, c := range mustNow(t, s).Sessions {
+		if c.Task != "" && c.Task != "LFS-77" {
+			t.Fatalf("now shows a default branch as a task: %+v", c)
+		}
+	}
+	st, err := s.Standup(ctx, time.Hour, repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.People {
+		if len(p.Tasks) != 1 || p.Tasks[0] != "LFS-77" {
+			t.Fatalf("standup tasks: %+v", p.Tasks)
+		}
+		for _, x := range p.Sessions {
+			if x.Task != "" && x.Task != "LFS-77" {
+				t.Fatalf("standup session task: %+v", x)
+			}
+		}
 	}
 }
