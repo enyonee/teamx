@@ -18,7 +18,6 @@ import (
 	"github.com/enyonee/teamx/internal/core"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
-	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
 	"github.com/enyonee/teamx/internal/spool"
 )
@@ -40,7 +39,7 @@ func (x *cli) actor() api.Actor { return ident.Actor(x.cwd, cliAgent) }
 // refusePrivate stops a command that sends something to the team when this directory is
 // private, as the MCP tools and hooks do; reading commands are not affected.
 func (x *cli) refusePrivate(cmd string) error {
-	if why := privacy.WhySession(x.cwd, ident.Repo(x.cwd), hook.SessionHere(x.cwd)); why != "" {
+	if why := hook.WhyHere(x.cwd, ident.Repo(x.cwd)); why != "" {
 		return fmt.Errorf("teamx %s is off here: this directory or session is private (%s), nothing is sent to the team. "+
 			"Reading (now, search, inbox, standup, watch) works; to share, run it outside the private "+
 			"directory or repository, or unset TEAMX_PRIVATE / run `teamx private off`", cmd, why)

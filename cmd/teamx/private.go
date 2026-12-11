@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/hook"
@@ -15,12 +16,12 @@ const privateUsage = "usage: teamx private on|off|status [--session ID | --globa
 
 // privateCmd turns private mode on or off for one agent session or for all of them, or shows
 // it. A private session reads the team's context and shares nothing, as with TEAMX_PRIVATE=1,
-// which an app such as Claude Desktop cannot set. Without --session the session is the one
-// `teamx quiet` would choose: the latest one the hooks saw in this directory (or above it),
-// else the latest one at all; the command names it.
+// which an app such as Claude Desktop cannot set. Without --session the session is the only
+// one the hooks saw in this directory (or above it); with several the command refuses and
+// lists them, since marking the wrong one would publish what the operator meant to keep.
 func privateCmd(args []string, stdout, stderr io.Writer, cwd string) error {
 	fs := newFlags("private", stderr)
-	session := fs.String("session", "", "the agent session (default: the latest one seen here)")
+	session := fs.String("session", "", "the agent session (default: the only one seen here)")
 	global := fs.Bool("global", false, "every session: the client config's private setting")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
@@ -53,15 +54,38 @@ func privateCmd(args []string, stdout, stderr io.Writer, cwd string) error {
 	}
 	id, how := *session, "given"
 	if id == "" {
-		s, ok := hook.GuessSession(cwd)
-		if !ok {
-			if verb == "status" {
-				printPrivateHere(stdout, cwd)
-				return nil
+		here := hook.SessionsHere(cwd)
+		if verb == "status" && len(here) != 1 {
+			for _, s := range here {
+				state := "off"
+				if privacy.SessionOn(s.Session) {
+					state = "on"
+				}
+				fmt.Fprintf(stdout, "Session %s (%s, %s, last seen %s): private mode %s.\n",
+					s.Session, s.Agent, s.Cwd, s.Seen.Local().Format("15:04"), state)
 			}
-			return errors.New("no agent session seen yet: pass --session ID (teamx names it in its hint at session start) or use --global")
+			printPrivateHere(stdout, cwd)
+			return nil
 		}
-		id, how = s.Session, fmt.Sprintf("latest %s session seen in %s at %s", s.Agent, s.Cwd, s.Seen.Local().Format("15:04"))
+		// several sessions may work in one directory and the list is updated at most once a
+		// minute, so the latest one seen is no proof of whose command this is: a guess could
+		// make a neighbour private (or public) instead
+		switch len(here) {
+		case 0:
+			return errors.New("no agent session seen in this directory: pass --session ID (the teamx block at " +
+				"session start names the exact command) or use --global")
+		case 1:
+			s := here[0]
+			id, how = s.Session, fmt.Sprintf("the only %s session seen in %s, at %s", s.Agent, s.Cwd, s.Seen.Local().Format("15:04"))
+		default:
+			var b strings.Builder
+			for _, s := range here {
+				fmt.Fprintf(&b, "\n  %s  %s, %s, last seen %s", s.Session, s.Agent, s.Cwd, s.Seen.Local().Format("15:04"))
+			}
+			return fmt.Errorf("%d agent sessions were seen in this directory, so which one is yours is unknown; "+
+				"nothing changed. Pass --session ID (the teamx block at session start names the exact command):%s",
+				len(here), b.String())
+		}
 	}
 	switch verb {
 	case "on", "off":

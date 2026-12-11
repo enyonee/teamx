@@ -17,7 +17,6 @@ import (
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
-	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
 )
 
@@ -216,7 +215,7 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 	repo := ident.Repo(s.Cwd)
 	// a private session reads and shares nothing: tools that write are refused with the reason
 	if writes[name] {
-		if why := privacy.WhySession(s.Cwd, repo, hook.SessionHere(s.Cwd)); why != "" {
+		if why := hook.WhyHere(s.Cwd, repo); why != "" {
 			return nil, fmt.Errorf("%s is off: this session is private (%s); nothing is sent to the team. "+
 				"Reading (team_now, team_search, team_inbox) works; to share, work in a non-private session", name, why)
 		}

@@ -37,7 +37,7 @@ func TestPrivateOneSessionWithoutEnv(t *testing.T) {
 	run(t, c, "UserPromptSubmit", map[string]any{"session_id": "a1", "cwd": cwd, "prompt": "public work on invoices"})
 	as(t, "Bob", "bob@example.com")
 	out, _ := run(t, c, "SessionStart", map[string]any{"session_id": "b1", "cwd": cwd})
-	if !strings.Contains(out, "teamx private on") || !strings.Contains(out, "приватно") {
+	if !strings.Contains(out, "teamx private on --session b1") || !strings.Contains(out, "приватно") {
 		t.Fatalf("no private hint in the block: %s", out)
 	}
 	if err := privacy.SetSession("b1", true); err != nil {

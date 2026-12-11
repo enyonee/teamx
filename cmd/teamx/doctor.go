@@ -18,7 +18,6 @@ import (
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
-	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/spool"
 )
 
@@ -252,7 +251,7 @@ func checkAgent(agent, cwd string) []check {
 
 // checkPrivate shows whether sessions started here are private: they read the team, publish nothing.
 func checkPrivate(cwd string) check {
-	if why := privacy.WhySession(cwd, ident.Repo(cwd), hook.SessionHere(cwd)); why != "" {
+	if why := hook.WhyHere(cwd, ident.Repo(cwd)); why != "" {
 		return ok("private mode", "on here ("+why+"): sessions read the team's context but publish nothing, "+
 			"and ask, reply and remember are refused")
 	}

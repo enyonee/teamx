@@ -26,7 +26,7 @@ func runPrivate(a adapter.Adapter, native string, ev *api.Event, why string, std
 		"team_now, team_search and team_inbox work, team_ask, team_reply and team_remember are off"}
 	if left := downLeft(c.URL); left == 0 {
 		if body := privateBlock(c, ev); body != "" {
-			resp.Context = frame(body, Quiet(ev.SessionID))
+			resp.Context = frame(body, Quiet(ev.SessionID), ev.SessionID)
 		}
 	}
 	resp.Context = withHint(a, ev, resp.Context)

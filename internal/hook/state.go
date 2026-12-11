@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/client"
+	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/spool"
 )
 
@@ -158,16 +159,40 @@ func rememberSession(agent, session, cwd string) {
 	_ = writeJSON(sessionsPath(), out)
 }
 
-// SessionHere is the latest session the hooks saw in cwd or a directory above it ("" when
-// none): the session an agent's own teamx command or MCP server most likely belongs to.
-func SessionHere(cwd string) string {
+// SessionsHere lists the sessions the hooks saw in cwd or a directory above it, the most
+// recent first, each session once.
+func SessionsHere(cwd string) []RecentSession {
 	if cwd == "" {
-		return ""
+		return nil
 	}
-	if s, ok := GuessSession(cwd); ok && s.Cwd != "" {
-		c, d := filepath.Clean(cwd), filepath.Clean(s.Cwd)
+	c := filepath.Clean(cwd)
+	var out []RecentSession
+	seen := map[string]bool{}
+	for _, s := range RecentSessions() {
+		if s.Cwd == "" || seen[s.Session] {
+			continue
+		}
+		d := filepath.Clean(s.Cwd)
 		if c == d || strings.HasPrefix(c, d+string(filepath.Separator)) {
-			return s.Session
+			seen[s.Session] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// WhyHere is the reason something sent from cwd without a session of its own (the MCP server,
+// a teamx command) must stay on this machine, or "" when nothing is private: the directory or
+// repository is private, or any session seen here was marked by `teamx private on`. Which of
+// the sessions here the sender belongs to cannot be told, so one private session is enough.
+func WhyHere(cwd, repo string) string {
+	if why := privacy.Why(cwd, repo); why != "" {
+		return why
+	}
+	for _, s := range SessionsHere(cwd) {
+		if privacy.SessionOn(s.Session) {
+			return "teamx private on for session " + s.Session + ", seen in " + s.Cwd +
+				" (`teamx private off --session " + s.Session + "` ends it)"
 		}
 	}
 	return ""

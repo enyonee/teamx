@@ -295,20 +295,8 @@ BEGIN
 END
 $f$;
 
--- existing keys of one person: the most recently seen key is the primary
-DO $m$
-DECLARE g record; r record; pk text;
-BEGIN
-  FOR g IN SELECT lower(name) AS n, host FROM people WHERE name <> '' AND host <> ''
-           GROUP BY 1, 2 HAVING count(*) > 1 LOOP
-    SELECT user_key INTO pk FROM people WHERE lower(name) = g.n AND host = g.host
-      ORDER BY last_seen DESC, user_key LIMIT 1;
-    FOR r IN SELECT user_key FROM people WHERE lower(name) = g.n AND host = g.host AND user_key <> pk LOOP
-      PERFORM teamx_merge_person(r.user_key, pk);
-    END LOOP;
-  END LOOP;
-END
-$m$;
+-- the keys of one person that already exist are merged by migration 10, once a merge records
+-- the original keys and can be undone (teamx_unmerge_person)
 `},
 	{8, "decision keys: more labels, collapsed spaces; auto-recorded decisions; embedding bookkeeping", `
 -- keep in step with decisionKey
@@ -420,6 +408,33 @@ BEGIN
   RETURN n;
 END
 $f$;
+
+-- existing keys of one person (the same git name on the same host): the most recently seen key
+-- is the primary. The filters of the server's own merge (canon, service.go) apply: no shared
+-- host (sharedHostRx: CI runners, containers, localhost, names of two letters or less), no key
+-- split off by teamx_unmerge_person, and no group whose keys have an open question between
+-- them (two people who share a name and a host ask each other). Keep in step with canon.
+DO $m$
+DECLARE g record; r record; pk text; ks text[];
+BEGIN
+  FOR g IN SELECT lower(name) AS n, host FROM people
+           WHERE name <> '' AND host <> '' AND alias_of IS NULL AND NOT no_merge
+             AND length(lower(btrim(host))) > 2
+             AND lower(btrim(host)) !~ '^(?:localhost(?:\..*)?|runner.*|ci.*|github.*|gitlab.*|[0-9a-f]{12,})$'
+           GROUP BY 1, 2 HAVING count(*) > 1 LOOP
+    SELECT array_agg(user_key ORDER BY last_seen DESC, user_key) INTO ks FROM people
+      WHERE lower(name) = g.n AND host = g.host AND alias_of IS NULL AND NOT no_merge;
+    IF EXISTS (SELECT 1 FROM inbox WHERE status IN ('pending', 'delivered')
+               AND from_user = ANY(ks) AND to_user = ANY(ks) AND from_user <> to_user) THEN
+      CONTINUE;
+    END IF;
+    pk := ks[1];
+    FOR r IN SELECT unnest(ks[2:]) AS user_key LOOP
+      PERFORM teamx_merge_person(r.user_key, pk);
+    END LOOP;
+  END LOOP;
+END
+$m$;
 `},
 	{11, "push: NOTIFY on new feed events and on inbox changes that wake a follower (see push.go)", `
 -- the payload names the row only (id, people, sessions, repository): a listener reads the row

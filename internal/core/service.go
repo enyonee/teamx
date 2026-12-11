@@ -253,6 +253,7 @@ func (s *Service) canon(ctx context.Context, q db, a *api.Actor, detect bool) er
 }
 
 // sharedHostRx: host names many people share (CI runners, containers, the loopback name).
+// Keep in step with the merge of existing keys in migration 10.
 var sharedHostRx = regexp.MustCompile(`^(?:localhost(?:\..*)?|runner.*|ci.*|github.*|gitlab.*|[0-9a-f]{12,})$`)
 
 // sharedHost reports whether keys on host may belong to different people with the same git
