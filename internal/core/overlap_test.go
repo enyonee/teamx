@@ -77,7 +77,10 @@ func TestOverlapSameTask(t *testing.T) {
 	task := func(name string) func(*api.Event) { return func(e *api.Event) { e.Task = name } }
 	ev(t, s, api.SessionStart, "a1", alice, task("LFS-9030"))
 	d := ev(t, s, api.SessionStart, "b1", bob, task("LFS-9030"))
-	has(t, "bob digest", d.Context, "Overlaps with teammates' live sessions", "Alice (alice@example.com; session a1, task LFS-9030) works on the same task")
+	has(t, "bob digest", d.Context, "Task LFS-9030 is already in work: Alice (alice@example.com) leads it in live session a1")
+	if strings.Contains(d.Context, "Overlaps with teammates") {
+		t.Fatalf("the task overlap is said twice: %s", d.Context)
+	}
 	has(t, "bob notice", d.Notice, "teamx: overlap: Alice (session a1, task LFS-9030) works on the same task")
 	p := ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Task, e.Text = "LFS-9030", "go" })
 	has(t, "alice notice", p.Notice, "Bob (session b1, task LFS-9030) works on the same task")

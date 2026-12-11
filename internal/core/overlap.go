@@ -38,8 +38,13 @@ const (
 	handoffFiles     = 50
 	// handoffShown: GET /v1/handoff returns the latest few handoffs of a task
 	handoffShown = 3
-	// touchRetention: touches and shown overlaps are purged after this long
-	touchRetention = 7 * 24 * time.Hour
+	// touchRetention: touches are purged after this long (at least OverlapWindow); a closed
+	// session that only changed files stays listed through sessions.edits
+	touchRetention = 24 * time.Hour
+	// overlapSeenRetention: overlaps shown to a session are forgotten after this long
+	overlapSeenRetention = 7 * 24 * time.Hour
+	// precheckShown caps the conflicts one precheck returns
+	precheckShown = 20
 )
 
 // trivialTasks are default branches: everyone is "on" them, so they make no same-task
@@ -88,6 +93,9 @@ func (s *Service) touch(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Even
 		x.ID, x.UserKey, ev.Repo, paths); err != nil {
 		return api.EventResponse{}, err
 	}
+	if _, err := tx.Exec(ctx, "UPDATE sessions SET edits=true WHERE id=$1 AND NOT edits", x.ID); err != nil {
+		return api.EventResponse{}, err
+	}
 	if x.Status != "active" {
 		// a late touch of a closed session (e.g. from the spool after session_end): the files
 		// join its handoff, and the session stays closed (ownSession kept its heartbeat)
@@ -108,7 +116,7 @@ func (s *Service) touch(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Even
 // overlapItem is one overlap claimed for a session: another person's live session that
 // changed Path (or works on the same task when Path is "").
 type overlapItem struct {
-	Other, User, UserKey, Task, Path string
+	Other, User, UserKey, Task, Path, Goal string
 }
 
 // overlaps claims the overlaps of session x not shown to it before: files of x in repo
@@ -124,19 +132,19 @@ func (s *Service) overlaps(ctx context.Context, tx pgx.Tx, x *session, repo stri
 		    AND touched_at > now() - make_interval(secs => $3) AND ($4::text[] IS NULL OR path = ANY($4))),
 		files AS (
 		  SELECT DISTINCT o.id, o.user_name, o.user_key, o.task,
-		    CASE WHEN t.repo=$9 THEN t.path ELSE t.repo || ':' || t.path END AS path
+		    CASE WHEN t.repo=$9 THEN t.path ELSE t.repo || ':' || t.path END AS path, o.goal
 		  FROM mine m JOIN touches t ON t.repo=m.repo AND t.path=m.path AND t.user_key<>$5
 		    AND t.touched_at > now() - make_interval(secs => $3)
 		  JOIN sessions o ON o.id=t.session_id AND o.status='active'
 		    AND o.heartbeat_at > now() - make_interval(secs => $6)),
 		tasks AS (
-		  SELECT o.id, o.user_name, o.user_key, o.task, ''::text AS path FROM sessions o
+		  SELECT o.id, o.user_name, o.user_key, o.task, ''::text AS path, o.goal FROM sessions o
 		  WHERE $7 AND o.repo=$9 AND o.task=$8 AND o.status='active' AND o.user_key<>$5
 		    AND o.heartbeat_at > now() - make_interval(secs => $6)),
 		cand AS (SELECT * FROM files UNION ALL SELECT * FROM tasks),
 		claimed AS (INSERT INTO overlap_seen(session_id, other_session_id, path, event_id)
 		  SELECT $1, id, path, $10 FROM cand ON CONFLICT DO NOTHING RETURNING other_session_id, path)
-		SELECT c.id, c.user_name, c.user_key, c.task, c.path FROM cand c
+		SELECT c.id, c.user_name, c.user_key, c.task, c.path, c.goal FROM cand c
 		JOIN claimed k ON k.other_session_id=c.id AND k.path=c.path
 		ORDER BY c.user_name, c.id, c.path`,
 		x.ID, repo, s.cfg.OverlapWindow.Seconds(), paths, x.UserKey, liveWindow.Seconds(),
@@ -366,6 +374,46 @@ func (s *Service) Handoffs(ctx context.Context, repo, task string) (api.HandoffR
 	}
 	if hs != nil {
 		out.Handoffs = hs
+	}
+	return out, nil
+}
+
+// Precheck answers, before an agent edits files, which of them another person's live session
+// changed within OverlapWindow. Read-only and one statement: the actor's key is mapped to its
+// person (merged keys are one person) inside the query; touches_repo_path_ts finds the files.
+func (s *Service) Precheck(ctx context.Context, r api.PrecheckRequest) (api.PrecheckResponse, error) {
+	out := api.PrecheckResponse{Conflicts: []api.PrecheckConflict{}}
+	key := strings.ToLower(strings.TrimSpace(r.UserKey))
+	if key == "" {
+		return out, errf(http.StatusBadRequest, "user_key required")
+	}
+	paths := cleanPaths(r.Paths)
+	if len(paths) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (t.path, o.id) t.path, o.user_name, o.id, o.task, t.touched_at
+		FROM touches t JOIN sessions o ON o.id=t.session_id
+		WHERE t.repo=$1 AND t.path = ANY($2) AND t.touched_at > now() - make_interval(secs => $3)
+		  AND t.session_id <> $4 AND o.status='active' AND o.heartbeat_at > now() - make_interval(secs => $5)
+		  AND o.user_key <> COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key=$6), $6)
+		ORDER BY t.path, o.id, t.touched_at DESC LIMIT $7`,
+		clip(r.Repo, 200), paths, s.cfg.OverlapWindow.Seconds(), clip(r.Session, 128), liveWindow.Seconds(), key, precheckShown)
+	if err != nil {
+		return out, err
+	}
+	cs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.PrecheckConflict, error) {
+		var c api.PrecheckConflict
+		var ts time.Time
+		err := row.Scan(&c.Path, &c.User, &c.Session, &c.Task, &ts)
+		c.Session = prefix(c.Session, 8)
+		c.LastTouch = ts.UTC().Format(time.RFC3339)
+		return c, err
+	})
+	if err != nil {
+		return out, err
+	}
+	if cs != nil {
+		out.Conflicts = cs
 	}
 	return out, nil
 }

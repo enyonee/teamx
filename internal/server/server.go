@@ -39,6 +39,7 @@ const (
 //	GET  /v1/feed      ?repo=&since_id=&limit=  events after a cursor; ?tail=N: the newest N
 //	GET  /v1/handoff   ?repo=&task=  what closed sessions left for the next one on a task
 //	GET  /v1/standup   ?since=24h&repo=&user=  per person: sessions, decisions, questions
+//	POST /v1/precheck  files about to be edited -> teammates' live sessions that changed them
 func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +55,7 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 	mux.HandleFunc("POST /v1/ask", post(log, svc.Ask))
 	mux.HandleFunc("POST /v1/reply", post(log, svc.Reply))
 	mux.HandleFunc("POST /v1/remember", post(log, svc.Remember))
+	mux.HandleFunc("POST /v1/precheck", post(log, svc.Precheck))
 	mux.HandleFunc("GET /v1/now", func(w http.ResponseWriter, r *http.Request) {
 		out, err := svc.Now(r.Context(), r.URL.Query().Get("repo"), r.URL.Query().Get("task"))
 		respond(w, log, out, err)

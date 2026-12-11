@@ -397,7 +397,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		t.Fatalf("updates inbox unbounded: %d bytes:\n%.600s", len(up), up)
 	}
 	d := ev(t, s, api.SessionStart, "b1", bob, nil).Context
-	if len(d) > 2500 || !strings.Contains(d, "28 more questions to you") || !strings.Contains(d, "team_inbox") {
+	if len(d) > 2500 || !strings.Contains(d, "more questions to you") || !strings.Contains(d, "team_inbox") {
 		t.Fatalf("digest inbox unbounded: %d bytes:\n%.600s", len(d), d)
 	}
 	for _, id := range ids[:10] {

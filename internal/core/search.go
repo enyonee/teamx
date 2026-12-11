@@ -51,7 +51,8 @@ func tsquery(terms []string, op string) string {
 // Search finds decisions, findings and lessons (team_remember, "Decision:" lines) and session
 // summaries (goal, plan, latest result) in every repository, or in repo when given. Words
 // are AND-ed; when nothing contains all of them, any word matches. Ranking is ts_rank
-// weighted by recency; snippets come from ts_headline.
+// weighted by recency; snippets come from ts_headline. With semantic search on (embed.go)
+// the nearest items by meaning are fused in by reciprocal rank fusion.
 func (s *Service) Search(ctx context.Context, query, repo string, limit int) (api.SearchResponse, error) {
 	out := api.SearchResponse{Query: strings.TrimSpace(query), Hits: []api.SearchHit{}}
 	terms := searchTerms(query)
@@ -62,11 +63,17 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 		limit = searchDefaultLimit
 	}
 	limit = min(limit, searchMaxLimit)
+	// with semantic search on, more full-text candidates go into the fusion
+	sem := s.semantic(ctx, query, repo, min(limit*3, searchCandidates))
+	n := limit
+	if sem != nil {
+		n = min(limit*3, searchCandidates)
+	}
 	for _, op := range []string{" & ", " | "} {
 		if op == " | " && len(terms) == 1 {
 			break
 		}
-		hits, err := s.search(ctx, tsquery(terms, op), repo, limit)
+		hits, err := s.search(ctx, tsquery(terms, op), repo, n)
 		if err != nil {
 			return out, err
 		}
@@ -74,6 +81,9 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 			out.Hits = hits
 			break
 		}
+	}
+	if len(sem) > 0 {
+		out.Hits = s.fuse(out.Hits, sem, limit)
 	}
 	return out, nil
 }

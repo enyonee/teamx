@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"sort"
@@ -91,8 +92,8 @@ func (s *Service) Standup(ctx context.Context, window time.Duration, repo, user 
 
 	// sessions
 	where, args := filter([]any{from}, "repo", "user_key")
-	rows, err := s.pool.Query(ctx, `SELECT id,user_key,user_name,agent,repo,task,goal,progress,status,turns,started_at,heartbeat_at
-		FROM sessions WHERE heartbeat_at >= $1 AND `+sessionShown+where+` ORDER BY heartbeat_at DESC LIMIT `+strconv.Itoa(standupLimit), args...)
+	rows, err := s.pool.Query(ctx, `SELECT id,user_key,user_name,agent,repo,task,goal,progress,status,turns,started_at,heartbeat_at,
+		kind,waiting_since FROM sessions WHERE heartbeat_at >= $1 AND `+sessionShown+where+` ORDER BY heartbeat_at DESC LIMIT `+strconv.Itoa(standupLimit), args...)
 	if err != nil {
 		return out, err
 	}
@@ -100,19 +101,45 @@ func (s *Service) Standup(ctx context.Context, window time.Duration, repo, user 
 		id, key, name, agent, repo, task, goal, progress, status string
 		turns                                                    int
 		started, hb                                              time.Time
+		kind                                                     string
+		waiting                                                  *time.Time
 	}
 	srows, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (srow, error) {
 		var x srow
-		err := r.Scan(&x.id, &x.key, &x.name, &x.agent, &x.repo, &x.task, &x.goal, &x.progress, &x.status, &x.turns, &x.started, &x.hb)
+		err := r.Scan(&x.id, &x.key, &x.name, &x.agent, &x.repo, &x.task, &x.goal, &x.progress, &x.status, &x.turns, &x.started, &x.hb,
+			&x.kind, &x.waiting)
 		return x, err
 	})
 	if err != nil {
 		return out, err
 	}
+	// scheduled runs (Hermes cron jobs) of a person make one line: rows come newest first
+	cron := map[string]int{}
 	for _, x := range srows {
 		p := get(x.key, x.name, x.hb)
+		if x.kind == "cron" {
+			if i, ok := cron[x.key]; ok {
+				c := &p.Sessions[i]
+				c.Runs++
+				c.Goal = fmt.Sprintf("%d scheduled cron runs", c.Runs)
+				c.Started = x.started.UTC().Format(time.RFC3339)
+				c.Turns += x.turns
+				continue
+			}
+			cron[x.key] = len(p.Sessions)
+			p.Sessions = append(p.Sessions, api.StandupSession{Session: prefix(x.id, 8), Agent: x.agent, Repo: x.repo,
+				Status: x.status, Kind: "cron", Runs: 1, Goal: "1 scheduled cron run", Result: x.progress, Turns: x.turns,
+				Started: x.started.UTC().Format(time.RFC3339), Heartbeat: x.hb.UTC().Format(time.RFC3339)})
+			continue
+		}
+		var w time.Duration
+		if x.status == "active" && x.waiting != nil && !x.hb.After(*x.waiting) {
+			if d := s.now().Sub(*x.waiting); d >= waitingAfter {
+				w = d
+			}
+		}
 		p.Sessions = append(p.Sessions, api.StandupSession{Session: prefix(x.id, 8), Agent: x.agent, Repo: x.repo, Task: x.task,
-			Status: x.status, Goal: x.goal, Result: x.progress, Turns: x.turns,
+			Status: x.status, Goal: x.goal, Result: x.progress, Turns: x.turns, Waiting: waitingText(w),
 			Started: x.started.UTC().Format(time.RFC3339), Heartbeat: x.hb.UTC().Format(time.RFC3339)})
 		if x.task != "" && !contains(p.Tasks, x.task) {
 			p.Tasks = append(p.Tasks, x.task)

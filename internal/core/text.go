@@ -14,10 +14,11 @@ import (
 const nb = `(?:^|[^\p{L}\p{N}_])` // non-word char or start
 const na = `(?:[^\p{L}\p{N}_]|$)` // non-word char or end
 
-// decisionRx: a line starting with "Decision:" / "Решение:" (the format the digest asks for)
-// or a sentence stating "we decided / agreed ...".
+// decisionRx: a line starting with a decision label ("Decision:", "Decided:", "Agreed:",
+// "Решение:", "Решили:", "Решено:", "Договорились:"; the digest asks for "Decision:") or a
+// sentence stating "we decided / agreed ...". A quoted line ("> ...") is not a decision.
 var decisionRx = regexp.MustCompile(
-	`(?im)^[\s>*_#-]*(?:\*\*)?(?:decision|решение)(?:\*\*)?\s*:(?:\*\*)?\s*(.{15,})$` +
+	`(?im)^[ \t*_#-]*(?:\*\*)?(?:decision|decided|agreed|решение|решили|решено|договорились)(?:\*\*)?\s*:(?:\*\*)?\s*(.{15,})$` +
 		`|^[^\n]*` + nb + `(?:we decided|we agreed|decided to|agreed to|решили|договорились)` + na + `[^\n]{10,}$`)
 
 // decisionSkip: meta lines about recording decisions are not decisions themselves.
@@ -86,10 +87,35 @@ func ago(now, t time.Time) string {
 	return fmt.Sprintf("%d d ago", d/86400)
 }
 
+// fenceRx: a line opening or closing a fenced code block.
+var fenceRx = regexp.MustCompile("^[ \t]*(?:```|~~~)")
+
+// quoteRx: a quoted line (markdown blockquote), possibly in a list item.
+var quoteRx = regexp.MustCompile(`^[ \t*-]*>`)
+
+// prose drops fenced code blocks and quoted lines: decisions quoted or shown in code are not
+// decisions of this turn.
+func prose(msg string) string {
+	var b strings.Builder
+	inFence := false
+	for _, line := range strings.Split(msg, "\n") {
+		if fenceRx.MatchString(line) {
+			inFence = !inFence
+			continue
+		}
+		if inFence || quoteRx.MatchString(line) {
+			continue
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // extractDecisions returns the decision lines found in an assistant message.
 func extractDecisions(msg string) []string {
 	var out []string
-	for _, m := range decisionRx.FindAllString(msg, -1) {
+	for _, m := range decisionRx.FindAllString(prose(msg), -1) {
 		line := strings.Trim(strings.TrimSpace(m), " -*#>_")
 		if line == "" || decisionSkip.MatchString(line) {
 			continue
@@ -119,4 +145,20 @@ func extractPlan(text string) string {
 // indent prefixes every line after the first, for multi-line items in a list.
 func indent(s, pad string) string {
 	return strings.ReplaceAll(strings.TrimSpace(s), "\n", "\n"+pad)
+}
+
+var urlRx = regexp.MustCompile(`\S+://\S+`)
+
+// asksOperator tells whether a final message ends with a question to the operator: its last
+// paragraph (outside code) has a question mark that is not part of a URL.
+func asksOperator(msg string) bool {
+	paras := strings.Split(strings.TrimSpace(strings.ReplaceAll(prose(msg), "\r", "")), "\n\n")
+	for i := len(paras) - 1; i >= 0; i-- {
+		p := strings.TrimSpace(paras[i])
+		if p == "" {
+			continue
+		}
+		return strings.ContainsAny(urlRx.ReplaceAllString(p, ""), "?？")
+	}
+	return false
 }

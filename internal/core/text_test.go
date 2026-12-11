@@ -54,3 +54,39 @@ func TestExtractPlanAndText(t *testing.T) {
 		t.Fatalf("%q", ch)
 	}
 }
+
+func TestExtractDecisionsLabelsQuotesCode(t *testing.T) {
+	msg := "Решили: хранить сессии в Postgres без ORM\n" +
+		"Agreed: the precheck never blocks an edit\n" +
+		"> Decision: a quoted decision of a teammate\n" +
+		"```go\n" +
+		"// Decision: a comment inside a code block\n" +
+		"```\n" +
+		"Решено: склеивать почты по имени и хосту\n"
+	got := extractDecisions(msg)
+	want := []string{
+		"Решили: хранить сессии в Postgres без ORM",
+		"Agreed: the precheck never blocks an edit",
+		"Решено: склеивать почты по имени и хосту",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
+	}
+	if a, b := decisionKey("Decision: Use  pgx for the store."), decisionKey("Решили: use pgx for the store"); a != b {
+		t.Fatalf("keys differ: %q %q", a, b)
+	}
+}
+
+func TestAsksOperator(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"Done.\n\nShall I merge it?":                   true,
+		"Is it ok?\n\nMerged, all green.":              false,
+		"See https://x.example/?a=1 for details.":      false,
+		"Готово.\n\nУдалить старую таблицу?":           true,
+		"Question in code:\n\n```\nwhy?\n```\n\nDone.": false,
+	} {
+		if got := asksOperator(msg); got != want {
+			t.Errorf("%q: got %v", msg, got)
+		}
+	}
+}

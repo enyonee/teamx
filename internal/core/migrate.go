@@ -251,6 +251,76 @@ CREATE INDEX inbox_answered_at ON inbox(answered_at) WHERE answered_at IS NOT NU
 ALTER TABLE overlap_seen ADD COLUMN event_id text NOT NULL DEFAULT '';
 CREATE INDEX overlap_seen_event ON overlap_seen(session_id, event_id) WHERE event_id <> '';
 `},
+	{7, "one person per name and host (merged keys); session kind, waiting and edits", `
+-- keys of one person: the same git name on the same host. alias_of names the primary key; a
+-- request with an alias key acts as the primary. Data of an alias moves to the primary.
+ALTER TABLE people ADD COLUMN alias_of text;
+CREATE INDEX people_name_host ON people(lower(name), host);
+CREATE INDEX people_alias ON people(alias_of) WHERE alias_of IS NOT NULL;
+
+-- kind 'cron': a scheduled run (Hermes cron job), left out of the team view and the digest
+ALTER TABLE sessions ADD COLUMN kind text NOT NULL DEFAULT '';
+-- the agent ended its turn with a question to its operator at this time (NULL: it did not)
+ALTER TABLE sessions ADD COLUMN waiting_since timestamptz;
+-- the session changed files: it is listed after its touches are purged
+ALTER TABLE sessions ADD COLUMN edits boolean NOT NULL DEFAULT false;
+UPDATE sessions SET kind='cron' WHERE goal LIKE '[IMPORTANT: You are running as a scheduled cron job%';
+UPDATE sessions s SET edits=true WHERE EXISTS (SELECT 1 FROM touches t WHERE t.session_id=s.id);
+
+-- teamx_merge_person moves everything of key k to the primary key p and makes k (and keys
+-- that pointed to k) aliases of p. Idempotent; every statement is an index lookup.
+CREATE OR REPLACE FUNCTION teamx_merge_person(k text, p text) RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+  IF k IS NULL OR p IS NULL OR k = p THEN
+    RETURN;
+  END IF;
+  INSERT INTO people(user_key) VALUES (p) ON CONFLICT DO NOTHING;
+  UPDATE people SET alias_of = p WHERE (user_key = k OR alias_of = k) AND user_key <> p;
+  UPDATE people SET alias_of = NULL WHERE user_key = p AND alias_of IS NOT NULL;
+  UPDATE events SET user_key = p WHERE user_key = k
+    AND (session_id = '' OR session_id IN (SELECT id FROM sessions WHERE user_key = k));
+  UPDATE transcripts SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE touches SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE handoffs SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE sessions SET user_key = p WHERE user_key = k;
+  -- the same decision recorded under both keys: the primary's copy stays
+  WITH dup AS (DELETE FROM knowledge kk WHERE kk.user_key = k AND EXISTS
+      (SELECT 1 FROM knowledge o WHERE o.user_key = p AND o.repo = kk.repo AND o.text = kk.text)
+    RETURNING kk.id, kk.kind)
+  DELETE FROM docs d USING dup WHERE d.user_key = k AND d.source = dup.kind AND d.ref = dup.id::text;
+  UPDATE knowledge SET user_key = p WHERE user_key = k;
+  UPDATE docs SET user_key = p WHERE user_key = k;
+  UPDATE inbox SET to_user = p WHERE to_user = k;
+  UPDATE inbox SET from_user = p WHERE from_user = k;
+END
+$f$;
+
+-- existing keys of one person: the most recently seen key is the primary
+DO $m$
+DECLARE g record; r record; pk text;
+BEGIN
+  FOR g IN SELECT lower(name) AS n, host FROM people WHERE name <> '' AND host <> ''
+           GROUP BY 1, 2 HAVING count(*) > 1 LOOP
+    SELECT user_key INTO pk FROM people WHERE lower(name) = g.n AND host = g.host
+      ORDER BY last_seen DESC, user_key LIMIT 1;
+    FOR r IN SELECT user_key FROM people WHERE lower(name) = g.n AND host = g.host AND user_key <> pk LOOP
+      PERFORM teamx_merge_person(r.user_key, pk);
+    END LOOP;
+  END LOOP;
+END
+$m$;
+`},
+	{8, "decision keys: more labels, collapsed spaces; auto-recorded decisions; embedding bookkeeping", `
+-- keep in step with decisionKey
+UPDATE knowledge SET norm_key = regexp_replace(regexp_replace(
+  btrim(regexp_replace(lower(regexp_replace(text, '[' || chr(96) || '*_«»"'']', '', 'g')), '\s+', ' ', 'g')),
+  '^(decision|decided|agreed|решение|решили|решено|договорились)\s*:\s*', ''), '[\s.;!]+$', '');
+-- origin 'auto': extracted from a turn summary; such a decision may be dropped later as a
+-- near-duplicate by meaning (see embed.go)
+ALTER TABLE knowledge ADD COLUMN origin text NOT NULL DEFAULT '';
+-- the goal and result a session's embedding was computed from (md5)
+ALTER TABLE sessions ADD COLUMN embed_hash text NOT NULL DEFAULT '';
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"
@@ -299,5 +369,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]int, error) {
 		}
 		applied = append(applied, m.version)
 	}
+	// optional, outside the numbered migrations: pgvector may be installed later
+	ensureVector(ctx, conn)
 	return applied, nil
 }

@@ -35,10 +35,22 @@ type Actor struct {
 	Email string `json:"email,omitempty"`
 	Host  string `json:"host,omitempty"`
 	Agent string `json:"agent,omitempty"`
+	// Canon is set by the server only: the primary key of the person when RawKey is one of
+	// several keys merged into one person (same git name on the same host). Never sent.
+	Canon string `json:"-"`
 }
 
-// Key is the stable identity of the person: the git e-mail when known, else name@host.
+// Key is the identity of the person: on the server the primary key of merged keys (Canon),
+// otherwise RawKey.
 func (a Actor) Key() string {
+	if a.Canon != "" {
+		return a.Canon
+	}
+	return a.RawKey()
+}
+
+// RawKey is the key the client computes: the git e-mail when known, else name@host.
+func (a Actor) RawKey() string {
 	if e := strings.ToLower(strings.TrimSpace(a.Email)); e != "" {
 		return e
 	}
@@ -180,6 +192,10 @@ type SessionCard struct {
 	LatestResult string `json:"latest_result"`
 	Turns        int    `json:"turns"`
 	Heartbeat    string `json:"heartbeat"`
+	// WaitingSince: the agent ended its last turn with a question to its operator and has been
+	// idle since (RFC 3339); Waiting renders it ("agent waits for a decision 25 min").
+	WaitingSince string `json:"waiting_since,omitempty"`
+	Waiting      string `json:"waiting,omitempty"`
 }
 
 // NowResponse is the team view returned by GET /v1/now.
@@ -256,6 +272,11 @@ type StandupSession struct {
 	Turns     int    `json:"turns"`
 	Started   string `json:"started"`
 	Heartbeat string `json:"heartbeat"`
+	// Kind is "cron" for the one line that sums up a person's scheduled (Hermes cron) runs:
+	// Runs counts them, Goal describes them, Result is the latest result.
+	Kind    string `json:"kind,omitempty"`
+	Runs    int    `json:"runs,omitempty"`
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // StandupDecision is a decision, finding or lesson recorded in the window.
@@ -293,4 +314,28 @@ type StandupPerson struct {
 type StandupResponse struct {
 	Since  string          `json:"since"` // RFC 3339 start of the window
 	People []StandupPerson `json:"people"`
+}
+
+// PrecheckRequest asks, before an agent edits files, whether teammates' live sessions changed
+// them recently (POST /v1/precheck). The server records nothing.
+type PrecheckRequest struct {
+	Session string   `json:"session"`
+	UserKey string   `json:"user_key"`
+	Repo    string   `json:"repo"`
+	Task    string   `json:"task,omitempty"`
+	Paths   []string `json:"paths"`
+}
+
+// PrecheckConflict is a file changed by another person's live session within the overlap window.
+type PrecheckConflict struct {
+	Path      string `json:"path"`
+	User      string `json:"user"`
+	Session   string `json:"session"` // the first 8 characters of the session id
+	Task      string `json:"task"`
+	LastTouch string `json:"last_touch"` // RFC 3339
+}
+
+// PrecheckResponse lists the conflicts; empty when there are none.
+type PrecheckResponse struct {
+	Conflicts []PrecheckConflict `json:"conflicts"`
 }
