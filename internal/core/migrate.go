@@ -421,6 +421,32 @@ BEGIN
 END
 $f$;
 `},
+	{11, "push: NOTIFY on new feed events and on inbox changes that wake a follower (see push.go)", `
+-- the payload names the row only (id, people, sessions, repository): a listener reads the row
+-- itself; the channel is per schema, so schemas of one database do not hear each other
+CREATE OR REPLACE FUNCTION teamx_notify_event() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  PERFORM pg_notify('teamx_' || TG_TABLE_SCHEMA, json_build_object('t', 'f', 'id', NEW.id, 'r', NEW.repo)::text);
+  RETURN NULL;
+END $f$;
+DROP TRIGGER IF EXISTS events_notify ON events;
+CREATE TRIGGER events_notify AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION teamx_notify_event();
+CREATE OR REPLACE FUNCTION teamx_notify_inbox() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  -- a new question, its answer, or a new addressee session; not delivery marks or expiry
+  IF TG_OP = 'UPDATE' AND NEW.answer IS NOT DISTINCT FROM OLD.answer
+     AND NEW.target_session IS NOT DISTINCT FROM OLD.target_session THEN
+    RETURN NULL;
+  END IF;
+  PERFORM pg_notify('teamx_' || TG_TABLE_SCHEMA, json_build_object('t', 'i', 'id', NEW.id,
+    'to', COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key = NEW.to_user), NEW.to_user),
+    'from', COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key = NEW.from_user), NEW.from_user),
+    'ts', COALESCE(NEW.target_session, ''), 'fs', NEW.from_session)::text);
+  RETURN NULL;
+END $f$;
+DROP TRIGGER IF EXISTS inbox_notify ON inbox;
+CREATE TRIGGER inbox_notify AFTER INSERT OR UPDATE ON inbox FOR EACH ROW EXECUTE FUNCTION teamx_notify_inbox();
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

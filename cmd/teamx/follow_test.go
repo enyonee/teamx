@@ -28,11 +28,19 @@ type fakeInbox struct {
 	reads  int
 	writes int
 	users  map[string]bool
+	// pushTries counts WebSocket attempts, answered 404 as by a server before push
+	pushTries int
 }
 
 func (f *fakeInbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.Method == http.MethodGet && r.URL.Path == "/v1/ws" {
+		// a server without push: the follower polls
+		f.pushTries++
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodGet || r.URL.Path != "/v1/inbox" {
 		f.writes++
 		http.Error(w, "no", http.StatusMethodNotAllowed)

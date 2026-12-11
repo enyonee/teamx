@@ -40,6 +40,7 @@ const (
 //	GET  /v1/handoff   ?repo=&task=  what closed sessions left for the next one on a task
 //	GET  /v1/standup   ?since=24h&repo=&user=  per person: sessions, decisions, questions
 //	POST /v1/precheck  files about to be edited -> teammates' live sessions that changed them
+//	GET  /v1/ws        ?user=&session=&topics=inbox,feed&repo=&last_id=  WebSocket push (see ws.go)
 func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -113,12 +114,19 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 		out, err := svc.Standup(r.Context(), d, q.Get("repo"), q.Get("user"))
 		respond(w, log, out, err)
 	})
+	push := newHub(svc, log)
+	mux.HandleFunc("GET /v1/ws", push.serveWS)
 	return withTimeout(mux)
 }
 
-// withTimeout cancels a request's context (and so its queries) after requestTimeout.
+// withTimeout cancels a request's context (and so its queries) after requestTimeout; a
+// WebSocket (GET /v1/ws) bounds its own work.
 func withTimeout(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/ws" {
+			h.ServeHTTP(w, r)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
 		h.ServeHTTP(w, r.WithContext(ctx))

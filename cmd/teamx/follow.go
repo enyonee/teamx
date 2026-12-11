@@ -185,20 +185,25 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		}
 	}
 	var downSince, warned time.Time
-	for {
-		var in map[string][]core.InboxItem
-		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := x.c.Do(cctx, "GET", path, nil, &in)
-		cancel()
+	// stopNow: quiet mode came on, or a newer notifier took over
+	stopNow := func() bool {
+		switch {
+		case quiet():
+			fmt.Fprintln(x.errw, followQuietLine)
+			return true
+		case o.pidFile != "" && !ownsNotifier(o.pidFile):
+			return true
+		}
+		return false
+	}
+	// handle takes one read of the inbox (a poll, or a pushed frame) and says whether to stop
+	handle := func(in map[string][]core.InboxItem, err error) bool {
 		printed, questions := 0, 0
 		switch {
 		case ctx.Err() != nil:
-			return nil
-		case quiet():
-			fmt.Fprintln(x.errw, followQuietLine)
-			return nil
-		case o.pidFile != "" && !ownsNotifier(o.pidFile):
-			return nil // a newer notifier took over
+			return true
+		case stopNow():
+			return true
 		case err != nil:
 			now := x.now()
 			if downSince.IsZero() {
@@ -238,7 +243,34 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 			} else {
 				fmt.Fprintln(x.errw, followAgainLine)
 			}
+			return true
+		}
+		return false
+	}
+	// pushed news first (see push.go); polling when the server cannot push
+	var pushAt time.Time
+	if pushOff() {
+		pushAt = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	for {
+		if !x.now().Before(pushAt) {
+			if x.pushLoop(ctx, func() url.Values { return q }, func(f core.PushFrame) bool {
+				return f.Type == "inbox" && handle(f.Inbox(), nil)
+			}, o.interval, stopNow) {
+				return nil
+			}
+			pushAt = x.now().Add(pushRetry)
+		}
+		var in map[string][]core.InboxItem
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := x.c.Do(cctx, "GET", path, nil, &in)
+		cancel()
+		wasDown := !downSince.IsZero()
+		if handle(in, err) {
 			return nil
+		}
+		if wasDown && err == nil && pushAt.Year() < 9999 {
+			pushAt = time.Time{} // the server is back: try pushing again at once
 		}
 		select {
 		case <-ctx.Done():

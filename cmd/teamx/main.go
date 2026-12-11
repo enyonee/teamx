@@ -90,6 +90,7 @@ Environment:
   TEAMX_USER_NAME, TEAMX_USER_EMAIL  who you are (over user_name/user_email in the config, over git)
   TEAMX_QUIET=1       quiet mode for every session (as "quiet": true in the config)
   TEAMX_NOTIFY=0      no desktop notifications (as "notify": false in the config)
+  TEAMX_PUSH=0        inbox --follow and watch poll instead of using the server's WebSocket
   TEAMX_STATE_DIR     small client state (default ~/.local/state/teamx/state)
 `
 
