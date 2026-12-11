@@ -265,7 +265,7 @@ func (s *Service) saveHandoffs(ctx context.Context, q db, ids []string) error {
 		SELECT s.id, s.user_key, s.user_name, s.agent, s.repo, s.task, s.goal, s.progress, s.plan, d.a, f.a,
 		  COALESCE(s.ended_at, now())
 		FROM sessions s
-		CROSS JOIN LATERAL (SELECT ARRAY(SELECT k.text FROM knowledge k WHERE k.session_id=s.id
+		CROSS JOIN LATERAL (SELECT ARRAY(SELECT k.text FROM knowledge k WHERE k.session_id=s.id AND k.duplicate_of IS NULL
 		  ORDER BY k.id DESC LIMIT $3) AS a) d
 		CROSS JOIN LATERAL (SELECT `+handoffFilesSQL("$4")+` AS a) f
 		WHERE s.id = ANY($1) AND NOT (s.task = ANY($2))

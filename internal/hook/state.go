@@ -158,6 +158,21 @@ func rememberSession(agent, session, cwd string) {
 	_ = writeJSON(sessionsPath(), out)
 }
 
+// SessionHere is the latest session the hooks saw in cwd or a directory above it ("" when
+// none): the session an agent's own teamx command or MCP server most likely belongs to.
+func SessionHere(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	if s, ok := GuessSession(cwd); ok && s.Cwd != "" {
+		c, d := filepath.Clean(cwd), filepath.Clean(s.Cwd)
+		if c == d || strings.HasPrefix(c, d+string(filepath.Separator)) {
+			return s.Session
+		}
+	}
+	return ""
+}
+
 // GuessSession picks the session `teamx quiet` means without --session: the most recent one
 // whose directory is cwd or contains it, else the most recent one seen at all.
 func GuessSession(cwd string) (RecentSession, bool) {

@@ -335,6 +335,92 @@ UPDATE inbox SET to_repo = repo WHERE to_repo = '' AND repo <> '';
 -- be woken even when its operator has been away for a while
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS follow_at timestamptz;
 `},
+	{10, "reversible person merges; near-duplicate decisions are marked, not dropped", `
+-- the key a row was written under before a merge moved it to the primary key (NULL: never
+-- moved, or moved before this migration: the original key is not known). Events, transcripts
+-- and handoffs follow their session. teamx_unmerge_person moves the rows back.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS orig_user_key text;
+ALTER TABLE knowledge ADD COLUMN IF NOT EXISTS orig_user_key text;
+ALTER TABLE touches ADD COLUMN IF NOT EXISTS orig_user_key text;
+ALTER TABLE docs ADD COLUMN IF NOT EXISTS orig_user_key text;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS orig_from_user text;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS orig_to_user text;
+CREATE INDEX IF NOT EXISTS sessions_orig ON sessions(orig_user_key) WHERE orig_user_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS knowledge_orig ON knowledge(orig_user_key) WHERE orig_user_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS touches_orig ON touches(orig_user_key) WHERE orig_user_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS docs_orig ON docs(orig_user_key) WHERE orig_user_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS inbox_orig_from ON inbox(orig_from_user) WHERE orig_from_user IS NOT NULL;
+CREATE INDEX IF NOT EXISTS inbox_orig_to ON inbox(orig_to_user) WHERE orig_to_user IS NOT NULL;
+-- a key split off by teamx_unmerge_person is never merged automatically again
+ALTER TABLE people ADD COLUMN IF NOT EXISTS no_merge boolean NOT NULL DEFAULT false;
+-- an auto-recorded decision that says what an earlier one says: kept, left out of the digest,
+-- search and answers
+ALTER TABLE knowledge ADD COLUMN IF NOT EXISTS duplicate_of bigint;
+
+CREATE OR REPLACE FUNCTION teamx_merge_person(k text, p text) RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+  IF k IS NULL OR p IS NULL OR k = p THEN
+    RETURN;
+  END IF;
+  INSERT INTO people(user_key) VALUES (p) ON CONFLICT DO NOTHING;
+  UPDATE people SET alias_of = p WHERE (user_key = k OR alias_of = k) AND user_key <> p;
+  UPDATE people SET alias_of = NULL WHERE user_key = p AND alias_of IS NOT NULL;
+  UPDATE events SET user_key = p WHERE user_key = k
+    AND (session_id = '' OR session_id IN (SELECT id FROM sessions WHERE user_key = k));
+  UPDATE transcripts SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE touches SET user_key = p, orig_user_key = COALESCE(orig_user_key, user_key)
+    WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE handoffs SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE sessions SET user_key = p, orig_user_key = COALESCE(orig_user_key, k) WHERE user_key = k;
+  -- the same decision recorded under both keys: the primary's copy stays
+  WITH dup AS (DELETE FROM knowledge kk WHERE kk.user_key = k AND EXISTS
+      (SELECT 1 FROM knowledge o WHERE o.user_key = p AND o.repo = kk.repo AND o.text = kk.text)
+    RETURNING kk.id, kk.kind)
+  DELETE FROM docs d USING dup WHERE d.user_key = k AND d.source = dup.kind AND d.ref = dup.id::text;
+  UPDATE knowledge SET user_key = p, orig_user_key = COALESCE(orig_user_key, k) WHERE user_key = k;
+  UPDATE docs SET user_key = p, orig_user_key = COALESCE(orig_user_key, k) WHERE user_key = k;
+  UPDATE inbox SET to_user = p, orig_to_user = COALESCE(orig_to_user, k) WHERE to_user = k;
+  UPDATE inbox SET from_user = p, orig_from_user = COALESCE(orig_from_user, k) WHERE from_user = k;
+END
+$f$;
+
+-- teamx_unmerge_person splits key k off its person: k is its own person again and is not
+-- merged automatically any more. The rows written under k move back to it: those a merge
+-- moved (orig_*) and those of k's sessions (a session records the key it was started with
+-- when a merge maps it to the primary). Rows merged before migration 10 (original key not
+-- known) and decisions dropped as copies of the primary's stay with the primary. Returns the
+-- number of sessions moved back.
+CREATE OR REPLACE FUNCTION teamx_unmerge_person(k text) RETURNS integer LANGUAGE plpgsql AS $f$
+DECLARE s text[]; kn text[]; n integer;
+BEGIN
+  IF k IS NULL OR k = '' THEN
+    RETURN 0;
+  END IF;
+  INSERT INTO people(user_key) VALUES (k) ON CONFLICT DO NOTHING;
+  UPDATE people SET alias_of = NULL, no_merge = true WHERE user_key = k;
+  SELECT COALESCE(array_agg(id), '{}') INTO s FROM sessions WHERE orig_user_key = k;
+  n := cardinality(s);
+  UPDATE docs SET user_key = k, orig_user_key = NULL WHERE orig_user_key = k
+    OR (source = 'transcript' AND ref = ANY(s))
+    OR (source IN ('summary', 'subagent') AND ref IN (SELECT id::text FROM events WHERE session_id = ANY(s)));
+  UPDATE events SET user_key = k WHERE session_id = ANY(s);
+  UPDATE transcripts SET user_key = k WHERE session_id = ANY(s);
+  UPDATE handoffs SET user_key = k WHERE session_id = ANY(s);
+  UPDATE touches SET user_key = k, orig_user_key = NULL WHERE orig_user_key = k OR session_id = ANY(s);
+  WITH m AS (UPDATE knowledge kk SET user_key = k, orig_user_key = NULL
+      WHERE (kk.orig_user_key = k OR (kk.session_id <> '' AND kk.session_id = ANY(s)))
+        AND NOT EXISTS (SELECT 1 FROM knowledge o WHERE o.user_key = k AND o.repo = kk.repo AND o.text = kk.text)
+      RETURNING kk.id, kk.kind)
+  SELECT COALESCE(array_agg(kind || ':' || id), '{}') INTO kn FROM m;
+  UPDATE docs d SET user_key = k, orig_user_key = NULL FROM unnest(kn) x
+    WHERE d.source = split_part(x, ':', 1) AND d.ref = split_part(x, ':', 2);
+  UPDATE sessions SET user_key = k, orig_user_key = NULL WHERE id = ANY(s);
+  UPDATE inbox SET to_user = k, orig_to_user = NULL WHERE orig_to_user = k;
+  UPDATE inbox SET from_user = k, orig_from_user = NULL WHERE orig_from_user = k OR from_session = ANY(s);
+  RETURN n;
+END
+$f$;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

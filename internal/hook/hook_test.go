@@ -345,7 +345,7 @@ func TestInboxNoticeShownOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg, ctx := prompt("Alice", "a1")
-	if !strings.Contains(msg, "question #") || !strings.Contains(msg, "Bob") || !strings.Contains(msg, "billing client") {
+	if !strings.Contains(msg, "💬 teamx · ") || !strings.Contains(msg, "Bob") || !strings.Contains(msg, "billing client") {
 		t.Fatalf("no notice of the question: %q", msg)
 	}
 	for _, want := range []string{"teamx rule:", "show them to your operator", "team_reply", "billing client"} {
@@ -361,7 +361,7 @@ func TestInboxNoticeShownOnce(t *testing.T) {
 		Answer: "the v2 client"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if msg, _ := prompt("Bob", "b1"); !strings.Contains(msg, "answered your question #") || !strings.Contains(msg, "v2 client") {
+	if msg, _ := prompt("Bob", "b1"); !strings.Contains(msg, "answered your question:") || !strings.Contains(msg, "v2 client") {
 		t.Fatalf("no notice of the answer: %q", msg)
 	}
 	if msg, _ := prompt("Bob", "b1"); msg != "" {

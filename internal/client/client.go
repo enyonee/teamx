@@ -36,6 +36,12 @@ type Config struct {
 	// Notify false turns off desktop notifications of new questions and answers (as
 	// TEAMX_NOTIFY=0 does); unset means on.
 	Notify *bool `json:"notify,omitempty"`
+	// Private makes every session private (as TEAMX_PRIVATE=1 does); `teamx private on --global`.
+	Private bool `json:"private,omitempty"`
+	// UserName and UserEmail are who you are to the team: they override git's user.name and
+	// user.email (TEAMX_USER_NAME / TEAMX_USER_EMAIL override them); `teamx whoami --set-...`.
+	UserName  string `json:"user_name,omitempty"`
+	UserEmail string `json:"user_email,omitempty"`
 }
 
 // NotifyOn reports whether desktop notifications are on: TEAMX_NOTIFY=0/off/false/no or
@@ -113,6 +119,13 @@ func SaveConfig(c Config) (string, error) {
 			if c.Notify == nil {
 				c.Notify = prev.Notify
 			}
+			c.Private = c.Private || prev.Private // SetConfigKey is the one way to turn it off
+			if c.UserName == "" {
+				c.UserName = prev.UserName
+			}
+			if c.UserEmail == "" {
+				c.UserEmail = prev.UserEmail
+			}
 		}
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
@@ -122,6 +135,15 @@ func SaveConfig(c Config) (string, error) {
 // SetQuietConfig turns the global quiet mode of the config file on or off, keeping every other
 // key of the file as it is, and returns the file's path.
 func SetQuietConfig(on bool) (string, error) {
+	if on {
+		return SetConfigKey("quiet", true)
+	}
+	return SetConfigKey("quiet", nil)
+}
+
+// SetConfigKey sets one key of the config file (nil or "" removes it), keeping every other
+// key as it is, and returns the file's path.
+func SetConfigKey(key string, value any) (string, error) {
 	p := ConfigPath()
 	doc := map[string]any{}
 	if b, err := os.ReadFile(p); err == nil {
@@ -129,10 +151,10 @@ func SetQuietConfig(on bool) (string, error) {
 			return p, fmt.Errorf("%s: %w", p, err)
 		}
 	}
-	if on {
-		doc["quiet"] = true
+	if value == nil || value == "" {
+		delete(doc, key)
 	} else {
-		delete(doc, "quiet")
+		doc[key] = value
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return p, err

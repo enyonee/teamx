@@ -202,21 +202,35 @@ func (s *Service) canon(ctx context.Context, q db, a *api.Actor, detect bool) er
 		a.Canon = c
 	}
 	name, host := strings.TrimSpace(a.Name), strings.TrimSpace(a.Host)
-	if (found && !detect) || name == "" || host == "" {
+	if (found && !detect) || name == "" || sharedHost(host) {
 		return nil
+	}
+	if found {
+		// a key split off by teamx_unmerge_person is not merged again
+		var noMerge bool
+		if err := q.QueryRow(ctx, "SELECT no_merge FROM people WHERE user_key=$1", raw).Scan(&noMerge); err != nil || noMerge {
+			return err
+		}
 	}
 	if _, err := q.Exec(ctx, "SELECT pg_advisory_xact_lock($1::int4, hashtext($2))",
 		personLockClass, strings.ToLower(name)+"\n"+host); err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `SELECT c.user_key FROM people c WHERE c.alias_of IS NULL AND c.user_key IN
-		  (SELECT COALESCE(alias_of, user_key) FROM people WHERE (lower(name)=lower($1) AND host=$2) OR user_key=$3)
+	rows, err := q.Query(ctx, `SELECT c.user_key FROM people c WHERE c.alias_of IS NULL AND (NOT c.no_merge OR c.user_key=$3)
+		  AND c.user_key IN (SELECT COALESCE(alias_of, user_key) FROM people WHERE (lower(name)=lower($1) AND host=$2) OR user_key=$3)
 		ORDER BY c.last_seen DESC, c.user_key`, name, host, raw)
 	if err != nil {
 		return err
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(keys) == 0 || (len(keys) == 1 && keys[0] == raw) {
+		return err
+	}
+	// an open question between keys of the group: two people who share a name and a host
+	// (they ask each other), not one person
+	var asking bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbox WHERE status IN ('pending','delivered')
+		AND from_user = ANY($1) AND to_user = ANY($1) AND from_user <> to_user)`, append(keys, raw)).Scan(&asking); err != nil || asking {
 		return err
 	}
 	p := keys[0]
@@ -236,6 +250,16 @@ func (s *Service) canon(ctx context.Context, q db, a *api.Actor, detect bool) er
 		a.Canon = ""
 	}
 	return nil
+}
+
+// sharedHostRx: host names many people share (CI runners, containers, the loopback name).
+var sharedHostRx = regexp.MustCompile(`^(?:localhost(?:\..*)?|runner.*|ci.*|github.*|gitlab.*|[0-9a-f]{12,})$`)
+
+// sharedHost reports whether keys on host may belong to different people with the same git
+// name: such keys are never merged.
+func sharedHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return len([]rune(h)) <= 2 || sharedHostRx.MatchString(h)
 }
 
 // canonKey maps a key to the primary key of its person (the key itself when unknown).
@@ -354,14 +378,14 @@ func (s *Service) ownSession(ctx context.Context, q db, ev *api.Event, create bo
 	var x session
 	var inserted bool
 	err := q.QueryRow(ctx, `WITH h AS MATERIALIZED (SELECT pg_snapshot_xmin(pg_current_snapshot()) AS horizon)
-		INSERT INTO sessions(id,user_key,user_name,agent,host,repo,task,cwd,cursor_tx,event_cursor,seen_tx)
+		INSERT INTO sessions(id,user_key,user_name,agent,host,repo,task,cwd,cursor_tx,event_cursor,seen_tx,orig_user_key)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,h.horizon,0,
-		  ARRAY(SELECT DISTINCT tx FROM events WHERE repo=$6 AND tx >= h.horizon) FROM h
+		  ARRAY(SELECT DISTINCT tx FROM events WHERE repo=$6 AND tx >= h.horizon), NULLIF($10, $2) FROM h
 		ON CONFLICT (id) DO UPDATE SET heartbeat_at = CASE WHEN $9 AND sessions.status<>'active'
 		  THEN sessions.heartbeat_at ELSE now() END WHERE sessions.user_key=excluded.user_key
 		RETURNING `+sessionCols+`, xmax=0`,
 		sid, ev.Actor.Key(), ev.Actor.Display(), ev.Actor.Agent, ev.Actor.Host,
-		clip(ev.Repo, 200), clip(ev.Task, 200), redact.String(clip(ev.Cwd, 500)), ev.Type == api.Touch).Scan(
+		clip(ev.Repo, 200), clip(ev.Task, 200), redact.String(clip(ev.Cwd, 500)), ev.Type == api.Touch, ev.Actor.RawKey()).Scan(
 		append(x.dest(), &inserted)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// the row exists and the upsert's WHERE rejected it: another user's session
@@ -849,7 +873,7 @@ func (s *Service) digest(ctx context.Context, tx pgx.Tx, x *session) (string, st
 			lines = append(lines, "  subagent result: "+oneLine(t, 220))
 		}
 	}
-	krows, err := tx.Query(ctx, "SELECT user_name, text, ts FROM knowledge WHERE repo=$1 ORDER BY id DESC LIMIT 6", x.Repo)
+	krows, err := tx.Query(ctx, "SELECT user_name, text, ts FROM knowledge WHERE repo=$1 AND duplicate_of IS NULL ORDER BY id DESC LIMIT 6", x.Repo)
 	if err != nil {
 		return "", "", err
 	}
@@ -914,8 +938,19 @@ const teamRules = "Rules: deciding in a teammate's area: team_ask them first; a 
 
 // inboxRule tells the agent how to treat its inbox; teamx writes it, not a teammate.
 const inboxRule = "When this context shows questions to you or answers to your questions, show them to your operator " +
-	"briefly at the start of your reply (who, about what, #id); reply with team_reply only facts from your own work and " +
+	"briefly at the start of your reply (who and about what; do not show the question number to the operator — it is only for team_reply); reply with team_reply only facts from your own work and " +
 	"leave decisions, agreements and anything you do not know to the operator: ask them."
+
+// askFormat and answerFormat are how the agent shows a teammate's question and an answer to
+// its own question to its operator so that they stand out (the terminal colours inline code
+// and code blocks). teamx writes them, not a teammate.
+const (
+	askFormat = "Format, no numbers: 💬 `teamx · <Name> спрашивает` (urgent, «срочно»/«urgent» in the text: " +
+		"🔴 `teamx · <Name> · срочно`), then the question in a ```text block; what you answered yourself: " +
+		"↪ `ответил сам` and a ```text block."
+	answerFormat = "Format, no numbers: ✅ `teamx · <Name> ответил(а) на твой вопрос «<its first ~100 characters>»`, " +
+		"then the answer in a ```text block, e.g. ✅ `teamx · Bob ответил на твой вопрос «which flag?»` ```text EXPORT_V2```."
+)
 
 // inboxItem is one inbox row as inboxLines claims it.
 type inboxItem struct {
@@ -938,13 +973,13 @@ const (
 func inboxNotice(qs, outs []inboxItem) string {
 	var lines []string
 	for _, x := range qs {
-		lines = append(lines, fmt.Sprintf("teamx: question #%d from %s: %s", x.ID, x.From, oneLine(x.Question, noticeRunes)))
+		lines = append(lines, fmt.Sprintf("💬 teamx · %s: %s", x.From, oneLine(x.Question, noticeRunes)))
 	}
 	for _, x := range outs {
 		if x.Status == "answered" {
-			lines = append(lines, fmt.Sprintf("teamx: %s answered your question #%d: %s", x.From, x.ID, oneLine(x.Answer, noticeRunes)))
+			lines = append(lines, fmt.Sprintf("✅ teamx · %s answered your question: %s", x.From, oneLine(x.Answer, noticeRunes)))
 		} else {
-			lines = append(lines, fmt.Sprintf("teamx: your question #%d to %s expired without a live answer", x.ID, x.From))
+			lines = append(lines, fmt.Sprintf("💬 teamx · your question to %s expired without a live answer", x.From))
 		}
 	}
 	if len(lines) > noticeShown {
@@ -1049,23 +1084,23 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user string, all bo
 	}
 	var qLines, oLines []string
 	for _, x := range qs {
-		qLines = append(qLines, fmt.Sprintf("- question #%d from %s: %s\n  -> team_reply(question_id=%d, answer=...)",
-			x.ID, x.From, short(x.Question, inboxQuestionRunes), x.ID))
+		qLines = append(qLines, fmt.Sprintf("- question from %s: %s\n  -> team_reply(question_id=%d, answer=...) (the number is for team_reply only; do not show it to the operator)",
+			x.From, short(x.Question, inboxQuestionRunes), x.ID))
 	}
 	for _, x := range outs {
 		if x.Status == "answered" {
-			oLines = append(oLines, fmt.Sprintf("- #%d %s answered \"%s\":\n  %s", x.ID, x.From,
+			oLines = append(oLines, fmt.Sprintf("- %s answered \"%s\":\n  %s", x.From,
 				oneLine(x.Question, 160), short(x.Answer, inboxAnswerRunes)))
 		} else {
-			oLines = append(oLines, fmt.Sprintf("- #%d to %s \"%s\": queued_expired (no live answer in time; "+
+			oLines = append(oLines, fmt.Sprintf("- to %s \"%s\": queued_expired (no live answer in time; "+
 				"only the stored-context answer stands; a late reply will still be delivered)",
-				x.ID, x.From, oneLine(x.Question, 160)))
+				x.From, oneLine(x.Question, 160)))
 		}
 	}
 	// questions to me go first: they wait for an answer
-	qOmitted := qTotal - add("Questions to you from teammates (show them to your operator first: who, about what, #id; "+
-		"reply with team_reply only facts from your own work, leave decisions and anything you do not know to the operator):", qLines)
-	oOmitted := outTotal - add("Outcomes of your questions to teammates (show them to your operator first: who, about what, #id):", oLines)
+	qOmitted := qTotal - add("Questions to you from teammates (show them to your operator first: who and about what; do not show the question number to the operator — it is only for team_reply; "+
+		"reply with team_reply only facts from your own work, leave decisions and anything you do not know to the operator). "+askFormat, qLines)
+	oOmitted := outTotal - add("Outcomes of your questions to teammates (show them to your operator first: who and about what; do not show the question number to the operator — it is only for team_reply). "+answerFormat, oLines)
 	if qOmitted > 0 || oOmitted > 0 || cut {
 		var parts []string
 		if qOmitted > 0 {
@@ -1298,6 +1333,14 @@ func (s *Service) resolveUser(ctx context.Context, q db, who string) (key, name 
 	return ps[0].Key, ps[0].Name, nil
 }
 
+// The automatic answer of team_ask: at most askMaxSources sources of askSourceRunes each, at
+// most askAnswerRunes in all.
+const (
+	askMaxSources  = 3
+	askSourceRunes = 300
+	askAnswerRunes = 1500
+)
+
 func (s *Service) retrieve(ctx context.Context, q db, toUser, question, repo string) ([]api.Source, *session, error) {
 	var stems []string
 	for _, w := range wordRx.FindAllString(strings.ToLower(question), -1) {
@@ -1349,7 +1392,7 @@ func (s *Service) retrieve(ctx context.Context, q db, toUser, question, repo str
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := q.Query(ctx, "SELECT text FROM knowledge WHERE user_key=$1 ORDER BY id DESC LIMIT 3", toUser)
+	rows, err := q.Query(ctx, "SELECT text FROM knowledge WHERE user_key=$1 AND duplicate_of IS NULL ORDER BY id DESC LIMIT 3", toUser)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1357,22 +1400,32 @@ func (s *Service) retrieve(ctx context.Context, q db, toUser, question, repo str
 	if err != nil {
 		return nil, nil, err
 	}
+	// the card and summaries first; verbatim transcript chunks only when there is no summary.
+	// At most askMaxSources sources of askSourceRunes each: the answer goes into the asking
+	// agent's context.
 	var sources []api.Source
-	if card != nil {
-		sources = append(sources, api.Source{Source: "card", Text: fmt.Sprintf("repo: %s; task: %s; goal: %s; plan: %s; latest result: %s",
-			card.Repo, card.Task, card.Goal, card.Plan, card.Progress)})
+	seen := map[string]bool{}
+	add := func(source, text string) {
+		if len(sources) < askMaxSources && !seen[text] {
+			seen[text] = true
+			sources = append(sources, api.Source{Source: source, Text: clip(oneLine(text, askSourceRunes*2), askSourceRunes)})
+		}
+	}
+	if card != nil && strings.TrimSpace(card.Goal+card.Plan+card.Progress) != "" {
+		add("card", fmt.Sprintf("repo: %s; task: %s; goal: %s; plan: %s; latest result: %s",
+			card.Repo, card.Task, card.Goal, card.Plan, card.Progress))
 	}
 	for _, d := range decisions {
-		sources = append(sources, api.Source{Source: "decision", Text: d})
-	}
-	seen := map[string]bool{}
-	for _, x := range sources {
-		seen[x.Text] = true
+		add("decision", d)
 	}
 	for _, h := range hits {
-		if !seen[h.Text] {
-			sources = append(sources, api.Source{Source: h.Source, Text: clip(h.Text, 1200)})
-			seen[h.Text] = true
+		if h.Source != "transcript" {
+			add(h.Source, h.Text)
+		}
+	}
+	if len(sources) == 0 {
+		for _, h := range hits {
+			add(h.Source, h.Text)
 		}
 	}
 	return sources, card, nil
@@ -1454,7 +1507,7 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 			for i, x := range sources {
 				fmt.Fprintf(&b, "\n[%d] (%s) %s", i+1, x.Source, x.Text)
 			}
-			answer = b.String()
+			answer = clip(b.String(), askAnswerRunes)
 		}
 		answer = redact.String(answer)
 		kinds := make([]string, len(sources))

@@ -151,21 +151,15 @@ func orUnknown(v string) string {
 // ---------------------------------------------------------------- identity, repository
 
 func checkIdentity(cwd string) check {
-	a := ident.Actor(cwd, "")
-	src := func(envName, gitKey string) string {
-		if os.Getenv(envName) != "" {
-			return envName
-		}
-		return "git " + gitKey
-	}
-	detail := fmt.Sprintf("name %q (%s), e-mail %q (%s), host %q, key %s", a.Name, src("TEAMX_USER_NAME", "user.name"),
-		a.Email, src("TEAMX_USER_EMAIL", "user.email"), a.Host, a.Key())
+	a, nameFrom, emailFrom := ident.ActorSources(cwd, "")
+	detail := fmt.Sprintf("name %q (%s), e-mail %q (%s), host %q, key %s", a.Name, nameFrom,
+		a.Email, emailFrom, a.Host, a.Key())
 	switch {
 	case a.Key() == "":
 		return fail("identity", "no name and no e-mail: teammates cannot tell who you are",
-			"git config --global user.name \"Your Name\" && git config --global user.email you@example.com")
+			"teamx whoami --set-name \"Your Name\" --set-email you@example.com (or git config --global user.name/user.email)")
 	case a.Email == "":
-		return warn("identity", detail, "no e-mail: your key is name@host and differs per machine; set `git config --global user.email`")
+		return warn("identity", detail, "no e-mail: your key is name@host and differs per machine; set it with `teamx whoami --set-email you@example.com`")
 	}
 	return ok("identity", detail)
 }
@@ -258,12 +252,12 @@ func checkAgent(agent, cwd string) []check {
 
 // checkPrivate shows whether sessions started here are private: they read the team, publish nothing.
 func checkPrivate(cwd string) check {
-	if why := privacy.Why(cwd, ident.Repo(cwd)); why != "" {
+	if why := privacy.WhySession(cwd, ident.Repo(cwd), hook.SessionHere(cwd)); why != "" {
 		return ok("private mode", "on here ("+why+"): sessions read the team's context but publish nothing, "+
 			"and ask, reply and remember are refused")
 	}
 	return ok("private mode", "off here: sessions publish their goal, progress and decisions to the team "+
-		"(TEAMX_PRIVATE=1, private_repos or private_paths turn it on)")
+		"(teamx private on, TEAMX_PRIVATE=1, private_repos or private_paths turn it on)")
 }
 
 // checkQuiet shows whether agents react to teammates.

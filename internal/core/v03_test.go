@@ -312,9 +312,21 @@ func TestSemanticMemory(t *testing.T) {
 	if err := s.EmbedPending(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = pool.QueryRow(ctx, "SELECT count(*) FROM knowledge").Scan(&n)
-	if n != 2 {
-		t.Fatalf("after dedup: %d decisions", n)
+	// the duplicate is marked, not dropped
+	var total int
+	_ = pool.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE duplicate_of IS NULL) FROM knowledge").Scan(&total, &n)
+	if total != 3 || n != 2 {
+		t.Fatalf("after dedup: %d decisions, %d not marked", total, n)
+	}
+	res, err := s.Search(ctx, "storage layer", repo, 10)
+	decisions := 0
+	for _, h := range res.Hits {
+		if h.Kind == "decision" {
+			decisions++
+		}
+	}
+	if err != nil || decisions != 1 {
+		t.Fatalf("a marked duplicate is searchable: %+v %v", res, err)
 	}
 	// an explicit team_remember is never dropped by meaning
 	if r, err := s.Remember(ctx, api.RememberRequest{Actor: alice, Repo: repo, Text: "postgres for the layer storage event use"}); err != nil || !r.Stored {
@@ -323,12 +335,12 @@ func TestSemanticMemory(t *testing.T) {
 	if err := s.EmbedPending(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_ = pool.QueryRow(ctx, "SELECT count(*) FROM knowledge").Scan(&n)
+	_ = pool.QueryRow(ctx, "SELECT count(*) FROM knowledge WHERE duplicate_of IS NULL").Scan(&n)
 	if n != 3 {
-		t.Fatalf("explicit decision dropped: %d", n)
+		t.Fatalf("explicit decision marked: %d", n)
 	}
 	// "database" is no word of the decision: full text finds nothing, meaning does
-	res, err := s.Search(ctx, "database", repo, 5)
+	res, err = s.Search(ctx, "database", repo, 5)
 	if err != nil || len(res.Hits) == 0 || !strings.Contains(res.Hits[0].Snippet, "postgres") {
 		t.Fatalf("semantic search: %+v %v", res, err)
 	}

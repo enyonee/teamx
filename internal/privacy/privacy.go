@@ -1,9 +1,10 @@
 // Package privacy decides whether a session is private: it may read the team's context but
 // publishes nothing about itself. Decided on the client; the server knows nothing about it.
 //
-// A session is private when TEAMX_PRIVATE is 1/true/yes/on, or its repository matches an
-// entry of private_repos, or its working directory lies under an entry of private_paths
-// (client config file). By default nothing is private.
+// A session is private when TEAMX_PRIVATE is 1/true/yes/on or "private": true is in the client
+// config (teamx private on --global), or `teamx private on` marked the session (WhySession),
+// or its repository matches an entry of private_repos, or its working directory lies under an
+// entry of private_paths (client config file). By default nothing is private.
 package privacy
 
 import (
@@ -29,6 +30,9 @@ func why(cwd, repo string, cfg client.Config) string {
 	switch strings.ToLower(os.Getenv("TEAMX_PRIVATE")) {
 	case "1", "true", "yes", "on":
 		return "TEAMX_PRIVATE is set"
+	}
+	if cfg.Private {
+		return "private in " + client.ConfigPath()
 	}
 	repo = strings.ToLower(strings.TrimSpace(repo))
 	for _, pat := range cfg.PrivateRepos {

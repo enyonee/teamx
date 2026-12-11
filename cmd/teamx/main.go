@@ -69,6 +69,8 @@ Usage:
   teamx inbox [--json]                                   questions to you and your own questions
   teamx inbox --follow [--once] [--session ID] [--interval 5s]  one line (and a desktop notification) per new question to you / answer to yours
   teamx quiet on|off|status [--session ID | --global]   quiet mode: the agent is not woken by teammates and does not answer them
+  teamx private on|off|status [--session ID | --global] private mode: the session reads the team, shares nothing
+  teamx whoami [--set-name NAME] [--set-email EMAIL]    who you are to the team (writes the client config)
   teamx reply <id> <answer…> [--json]                    answer a question
   teamx remember <text…> [--kind decision|finding|lesson] [--json]
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
@@ -84,7 +86,8 @@ Environment:
   TEAMX_SPOOL         local outbox of deferred hook events (default ~/.local/state/teamx/spool,
                       on Windows %LOCALAPPDATA%\teamx\spool)
   TEAMX=off           disable hooks
-  TEAMX_PRIVATE=1     private session: reads the team's context, shares nothing (see README)
+  TEAMX_PRIVATE=1     private session: reads the team's context, shares nothing (see README; or teamx private on)
+  TEAMX_USER_NAME, TEAMX_USER_EMAIL  who you are (over user_name/user_email in the config, over git)
   TEAMX_QUIET=1       quiet mode for every session (as "quiet": true in the config)
   TEAMX_NOTIFY=0      no desktop notifications (as "notify": false in the config)
   TEAMX_STATE_DIR     small client state (default ~/.local/state/teamx/state)
@@ -113,6 +116,12 @@ func main() {
 	case "quiet":
 		cwd, _ := os.Getwd()
 		err = quietCmd(args, os.Stdout, os.Stderr, cwd)
+	case "private":
+		cwd, _ := os.Getwd()
+		err = privateCmd(args, os.Stdout, os.Stderr, cwd)
+	case "whoami":
+		cwd, _ := os.Getwd()
+		err = whoamiCmd(args, os.Stdout, os.Stderr, cwd)
 	case "doctor":
 		cwd, _ := os.Getwd()
 		os.Exit(doctorCmd(args, os.Stdout, os.Stderr, cwd))

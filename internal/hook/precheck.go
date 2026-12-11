@@ -34,7 +34,7 @@ func precheck(pe adapter.PreEditor, agent, native, session, cwd string, paths []
 	}
 	ev := &api.Event{Type: api.Touch, SessionID: session, Cwd: cwd, Paths: paths}
 	fill(ev, agent)
-	if privacy.Why(ev.Cwd, ev.Repo) != "" {
+	if privacy.WhySession(ev.Cwd, ev.Repo, session) != "" {
 		return nil // a private session asks nothing
 	}
 	if downLeft(c.URL) > 0 {

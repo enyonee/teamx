@@ -182,6 +182,28 @@ Identity needs no setup: a person is `git config user.email` (else `user.name@ho
 a repository is the normalised `origin` URL (`github.com/org/repo`; else the directory
 name), a task is the current branch. Overrides: `TEAMX_USER_NAME`, `TEAMX_USER_EMAIL`,
 `TEAMX_HOST`, `TEAMX_REPO`, `TEAMX_TASK`. A session registers itself with its first event.
+`teamx whoami` shows your name and e-mail and where each comes from; `teamx whoami
+--set-name "Your Name" --set-email you@example.com` stores them as `user_name` / `user_email`
+in the client config (an empty value removes one). The order is `TEAMX_USER_*`, then the
+config, then git; `teamx doctor` names the source.
+
+**One person, several keys.** Keys with the same git name on the same host (for example a work
+and a home e-mail on one laptop) are merged into one person when a session starts: the most
+recently seen key stays, the others become its aliases and their sessions, decisions,
+questions and touches move to it. Keys are not merged on hosts many people share (`localhost`,
+an empty or one- or two-letter name, names starting with `runner`, `ci`, `github` or `gitlab`,
+and 12+ hex digits, a container id) or while a question between two of the keys is open. A
+merge is reversible: each moved row keeps the key it was written under (`orig_user_key`, and
+`orig_from_user` / `orig_to_user` for questions), and on the server's database
+
+```sql
+SELECT teamx_unmerge_person('alice@work.com');  -- returns the number of sessions moved back
+```
+
+makes the key its own person again, moves its sessions (with their events, transcripts,
+handoffs and touches), decisions, search documents and questions back, and keeps it from
+being merged automatically again (`people.no_merge`). Rows merged before v0.3 (migration 10)
+have no recorded original key and stay with the primary.
 `TEAMX=off` disables the hooks; hooks never block a session (fail-open, short timeouts;
 after failing to reach the server they skip it for a minute, so only one hook waits).
 
@@ -200,11 +222,11 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_URL` | server URL for hooks and MCP (default: config file written by `install`, else `http://127.0.0.1:8765`) |
 | `TEAMX=off` | disable the hooks |
 | `TEAMX_USER_NAME`, `TEAMX_USER_EMAIL`, `TEAMX_HOST`, `TEAMX_REPO`, `TEAMX_TASK` | identity overrides |
-| `TEAMX_CONFIG` | path of the client config file (`url`, `private_repos`, `private_paths`, `quiet`, `notify`; default `~/.config/teamx/config.json`, on Windows `%APPDATA%\teamx\config.json`) |
+| `TEAMX_CONFIG` | path of the client config file (`url`, `private_repos`, `private_paths`, `private`, `quiet`, `notify`, `user_name`, `user_email`; default `~/.config/teamx/config.json`, on Windows `%APPDATA%\teamx\config.json`) |
 | `TEAMX_PRIVATE=1` | private session: reads the team's context, publishes nothing (see Private mode) |
 | `TEAMX_QUIET=1` | quiet mode for every session (as `"quiet": true` in the config; see Quiet mode) |
 | `TEAMX_NOTIFY=0` | no desktop notifications of new questions and answers (as `"notify": false` in the config) |
-| `TEAMX_STATE_DIR` | small client state: follow state, quiet sessions, warned files, notification marks (default `~/.local/state/teamx/state`, on Windows `%LOCALAPPDATA%\teamx\state`) |
+| `TEAMX_STATE_DIR` | small client state: follow state, quiet and private sessions, warned files, notification marks (default `~/.local/state/teamx/state`, on Windows `%LOCALAPPDATA%\teamx\state`) |
 | `TEAMX_SPOOL` | local outbox of deferred hook events (default `~/.local/state/teamx/spool`, on Windows `%LOCALAPPDATA%\teamx\spool`) |
 | `TEAMX_LOG` | append one JSON line per hook run (agent, event, duration, ok) to this file |
 
@@ -213,8 +235,11 @@ Docker compose reads `POSTGRES_PASSWORD`, `TEAMX_BIND` and `TEAMX_PORT` from `.e
 Semantic search needs the `vector` extension (pgvector) in Postgres. `serve` creates it when its
 user may; otherwise create it once as a superuser (`CREATE EXTENSION vector;`). Without the
 extension or the key the server works as before: full-text search, no vectors. With both,
-`team_search` / `teamx search` ranks full-text and nearest-meaning hits together, and an
-auto-recorded decision that repeats a recent one by meaning is dropped.
+`team_search` / `teamx search` ranks full-text and nearest-meaning hits together (the query is
+embedded while full-text search runs; an embedding slower than 800 ms is skipped and full-text
+results stand alone), and an auto-recorded decision that repeats a recent one by meaning
+(cosine distance below 0.04) is marked `duplicate_of` the earlier one: it stays in the
+database but is left out of the digest, search, standup and `team_ask` answers.
 
 ## MCP tools
 
@@ -238,6 +263,8 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
 | `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question |
 | `teamx quiet on\|off\|status [--session ID \| --global]` | quiet mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
+| `teamx private on\|off\|status [--session ID \| --global]` | private mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
+| `teamx whoami [--set-name NAME] [--set-email EMAIL]` | who you are to the team and where it comes from; the flags write the client config |
 | `teamx reply <id> <answer…>` | answers a question; the first answer stands |
 | `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
 | `teamx watch [--repo R] [--all] [--turns]` | live feed: new sessions, goals, decisions, questions, answers, endings; Ctrl-C stops |
@@ -262,11 +289,13 @@ or goes quiet, the next one takes over. An answer wakes only the session that as
 block still shows the question in every session; `teamx inbox` without `--session` lists everything.
 
 **Desktop notifications.** Every `teamx inbox --follow` shows a new question or answer once as a
-desktop notification (`notify-send` on Linux, `osascript` on macOS, a PowerShell toast or `msg`
-on Windows; no tool, no notification). Several sessions of one person notify once: a mark per
+desktop notification (`notify-send` on Linux, `osascript` on macOS, a PowerShell toast on
+Windows; no tool, no notification). Several sessions of one person notify once: a mark per
 item in the state directory. For Codex the hooks keep one detached `teamx inbox --follow
 --notifier` per person running (12 h, restarted by the next Codex hook). `TEAMX_NOTIFY=0`,
-`"notify": false` in the config or quiet mode turn notifications off.
+`"notify": false` in the config or quiet mode turn notifications off; the Codex notifier also
+skips an item whose session (the addressee session of a question, the asking one of an answer)
+is in quiet mode.
 
 **Warning before an edit.** Before Claude Code or Codex edits a file that a live session of
 another person changed in the last hours, the agent gets one warning per file and session
@@ -301,7 +330,11 @@ explicit error that names the reason. A private session's edits are not reported
 whatever repository the files are in; a public session's edits of files in a private
 repository or directory are dropped, the rest of the same edit is reported. `teamx doctor`
 shows whether private mode is on here. It is decided on the client; the server is
-unchanged. Turn it on for a shell or session with `TEAMX_PRIVATE=1`, or in the client config
+unchanged. Turn it on for one agent session with `teamx private on` (no environment variable
+needed, so it works in Claude Desktop too; the teamx block tells the agent to run it when you
+say «приватно»; it takes effect from the session's next hook), for every session with `teamx
+private on --global` (`"private": true` in the config), for a shell or session with
+`TEAMX_PRIVATE=1`, or per repository or directory in the client config
 (`~/.config/teamx/config.json`, or `TEAMX_CONFIG`):
 
 ```json

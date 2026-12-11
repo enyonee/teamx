@@ -42,7 +42,8 @@ type EmbedConfig struct {
 	// Timeout of one embedding request
 	Timeout time.Duration
 	// DedupDistance: an auto-recorded decision within this cosine distance of a decision of
-	// the same repository from the last DedupDays days is a duplicate and is dropped
+	// the same repository from the last DedupDays days is a duplicate: it is marked
+	// (duplicate_of) and left out of the digest, search and answers
 	DedupDistance float64
 	DedupDays     int
 	// SearchDistance: semantic search hits farther than this are left out
@@ -73,7 +74,7 @@ func (c EmbedConfig) withDefaults() EmbedConfig {
 		c.Timeout = 20 * time.Second
 	}
 	if c.DedupDistance <= 0 {
-		c.DedupDistance = 0.08
+		c.DedupDistance = 0.04
 	}
 	if c.DedupDays <= 0 {
 		c.DedupDays = 30
@@ -284,7 +285,7 @@ func (s *Service) embedKnowledge(ctx context.Context, vs string, n int) (int, er
 	}
 	for _, r := range rs {
 		if r.Auto {
-			if err := s.dropDuplicateDecision(ctx, vs, r.ID); err != nil {
+			if err := s.markDuplicateDecision(ctx, vs, r.ID); err != nil {
 				return 0, err
 			}
 		}
@@ -292,15 +293,19 @@ func (s *Service) embedKnowledge(ctx context.Context, vs string, n int) (int, er
 	return len(rs), nil
 }
 
-// dropDuplicateDecision deletes the auto-recorded decision id (and its search document) when
-// an earlier decision of its repository from the last DedupDays days says the same in other
-// words. The repository's recent decisions are compared exactly (knowledge_repo_id), not
-// through the approximate index, so a rare repository is not missed.
-func (s *Service) dropDuplicateDecision(ctx context.Context, vs string, id int64) error {
-	_, err := s.pool.Exec(ctx, `WITH d AS (DELETE FROM knowledge k WHERE k.id=$1 AND EXISTS (
-		  SELECT 1 FROM knowledge o WHERE o.repo=k.repo AND o.id < k.id AND o.embedding IS NOT NULL
+// markDuplicateDecision marks the auto-recorded decision id as a duplicate (duplicate_of) of
+// the nearest earlier decision of its repository from the last DedupDays days that says the
+// same in other words; its search document goes, the decision stays. The repository's
+// recent decisions are compared exactly (knowledge_repo_id), not through the approximate
+// index, so a rare repository is not missed.
+func (s *Service) markDuplicateDecision(ctx context.Context, vs string, id int64) error {
+	_, err := s.pool.Exec(ctx, `WITH d AS (UPDATE knowledge k SET duplicate_of = o.orig
+		FROM (SELECT COALESCE(o.duplicate_of, o.id) AS orig FROM knowledge o, knowledge k WHERE k.id=$1
+		    AND o.repo=k.repo AND o.id < k.id AND o.embedding IS NOT NULL
 		    AND o.ts > now() - make_interval(days => $2)
-		    AND (o.embedding OPERATOR(`+vs+`.<=>) k.embedding) < $3)
+		    AND (o.embedding OPERATOR(`+vs+`.<=>) k.embedding) < $3
+		  ORDER BY o.embedding OPERATOR(`+vs+`.<=>) k.embedding LIMIT 1) o
+		WHERE k.id=$1 AND k.origin='auto' AND k.duplicate_of IS NULL
 		RETURNING k.id, k.kind)
 		DELETE FROM docs USING d WHERE docs.source=d.kind AND docs.ref=d.id::text`,
 		id, s.cfg.Embed.DedupDays, s.cfg.Embed.DedupDistance)
@@ -351,6 +356,10 @@ func (s *Service) embedSessions(ctx context.Context, vs string, n int) (int, err
 	return len(rs), err
 }
 
+// queryEmbedTimeout bounds the embedding of a search query: a slower API leaves full-text
+// search alone rather than delaying the answer.
+const queryEmbedTimeout = 800 * time.Millisecond
+
 // semantic returns the decisions and sessions nearest to query by meaning, nearest first,
 // within SearchDistance; nil when semantic search is off or the API fails (full-text
 // search then stands alone).
@@ -362,7 +371,7 @@ func (s *Service) semantic(ctx context.Context, query, repo string, n int) []sem
 	if vs == "" {
 		return nil
 	}
-	ectx, cancel := context.WithTimeout(ctx, min(s.cfg.Embed.Timeout, 5*time.Second))
+	ectx, cancel := context.WithTimeout(ctx, min(s.cfg.Embed.Timeout, queryEmbedTimeout))
 	defer cancel()
 	vecs, err := s.embed(ectx, []string{embedText(query)})
 	if err != nil {
@@ -371,7 +380,7 @@ func (s *Service) semantic(ctx context.Context, query, repo string, n int) []sem
 	}
 	dist := `embedding OPERATOR(` + vs + `.<=>) $1::text::` + vs + `.vector`
 	rows, err := s.pool.Query(ctx, `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, `+dist+` AS d
-		  FROM knowledge WHERE embedding IS NOT NULL AND ($3 = '' OR repo = $3) ORDER BY `+dist+` LIMIT $2),
+		  FROM knowledge WHERE embedding IS NOT NULL AND duplicate_of IS NULL AND ($3 = '' OR repo = $3) ORDER BY `+dist+` LIMIT $2),
 		s AS (SELECT 'session' AS kind, id, heartbeat_at AS ts, user_name, repo, task,
 		    'goal: ' || goal || ' | latest result: ' || progress AS text, `+dist+` AS d
 		  FROM sessions WHERE embedding IS NOT NULL AND kind <> 'cron' AND ($3 = '' OR repo = $3) ORDER BY `+dist+` LIMIT $2)

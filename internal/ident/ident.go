@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/client"
 )
 
 func git(cwd string, args ...string) string {
@@ -27,27 +28,41 @@ func git(cwd string, args ...string) string {
 }
 
 // Actor returns the person behind this machine: TEAMX_USER_NAME / TEAMX_USER_EMAIL override
-// `git config user.name` / `user.email`; the host is the hostname (TEAMX_HOST overrides).
+// user_name / user_email of the client config, which override `git config user.name` /
+// `user.email`; the host is the hostname (TEAMX_HOST overrides).
 func Actor(cwd, agent string) api.Actor {
-	name := os.Getenv("TEAMX_USER_NAME")
-	if name == "" {
-		name = git(cwd, "config", "user.name")
+	a, _, _ := ActorSources(cwd, agent)
+	return a
+}
+
+// ActorSources is Actor with where the name and the e-mail came from.
+func ActorSources(cwd, agent string) (a api.Actor, nameFrom, emailFrom string) {
+	cfg := client.LoadConfig()
+	pick := func(env, conf, cfgKey, gitKey string) (string, string) {
+		if v := os.Getenv(env); v != "" {
+			return v, env
+		}
+		if strings.TrimSpace(conf) != "" {
+			return strings.TrimSpace(conf), cfgKey + " in " + client.ConfigPath()
+		}
+		if v := git(cwd, "config", gitKey); v != "" {
+			return v, "git " + gitKey
+		}
+		return "", "unset"
 	}
-	email := os.Getenv("TEAMX_USER_EMAIL")
-	if email == "" {
-		email = git(cwd, "config", "user.email")
-	}
+	name, nameFrom := pick("TEAMX_USER_NAME", cfg.UserName, "user_name", "user.name")
+	email, emailFrom := pick("TEAMX_USER_EMAIL", cfg.UserEmail, "user_email", "user.email")
 	host := os.Getenv("TEAMX_HOST")
 	if host == "" {
 		host, _ = os.Hostname()
 	}
 	if name == "" && email == "" {
-		name = os.Getenv("USER")
+		name, nameFrom = os.Getenv("USER"), "USER"
 		if name == "" {
-			name = os.Getenv("USERNAME") // Windows
+			name, nameFrom = os.Getenv("USERNAME"), "USERNAME" // Windows
 		}
 	}
-	return api.Actor{Name: name, Email: email, Host: host, Agent: agent}
+	return api.Actor{Name: name, Email: email, Host: host, Agent: agent}, nameFrom, emailFrom
 }
 
 // Repo identifies the repository across clones: TEAMX_REPO, else the normalised origin URL,

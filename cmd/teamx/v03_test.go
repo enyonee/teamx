@@ -51,7 +51,7 @@ func TestFollowDesktopNotificationOnce(t *testing.T) {
 		t.Fatalf("lines: %q %q", a, b)
 	}
 	got := fakeDesktop.list()[shown:]
-	if len(got) != 1 || got[0] != "teamx: вопрос от Bob <bob@example.com> | #9 is the MR merged?" {
+	if len(got) != 1 || got[0] != "teamx: вопрос от Bob <bob@example.com> | is the MR merged?" {
 		t.Fatalf("notifications: %q", got)
 	}
 

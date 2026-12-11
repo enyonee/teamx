@@ -115,7 +115,7 @@ func TestFullFlow(t *testing.T) {
 	}
 
 	in := ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "go on" }).Context
-	if !strings.Contains(in, "question #") || !strings.Contains(in, "Which driver does the store use?") {
+	if !strings.Contains(in, fmt.Sprintf("team_reply(question_id=%d", ask.QuestionID)) || !strings.Contains(in, "Which driver does the store use?") {
 		t.Fatalf("question not delivered: %s", in)
 	}
 	long := "pgx v5 with pgxpool. " + strings.Repeat("Details of the decision follow. ", 40) + "END-OF-ANSWER"
@@ -147,10 +147,16 @@ func TestFullFlow(t *testing.T) {
 	if feed[0].Kind != "session_start" {
 		t.Fatalf("feed: %+v", feed)
 	}
-	// stored transcript is searchable
+	// the automatic answer: the card and summaries first, at most 3 sources of 300 characters;
+	// verbatim transcript chunks only when there is no summary (TestAutoAnswerBounds)
 	ask2, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice@example.com", Question: "pgxpool configured?", Repo: repo})
-	if err != nil || !strings.Contains(ask2.AutoAnswer, "pgxpool configured") {
-		t.Fatalf("transcript retrieval: %+v %v", ask2, err)
+	if err != nil || len(ask2.Sources) == 0 || len(ask2.Sources) > 3 || ask2.Sources[0].Source != "card" {
+		t.Fatalf("auto answer: %+v %v", ask2, err)
+	}
+	for _, x := range ask2.Sources {
+		if x.Source == "transcript" || len([]rune(x.Text)) > 300 {
+			t.Fatalf("auto answer source: %+v", x)
+		}
 	}
 }
 
@@ -422,10 +428,17 @@ func TestInboxNoticeOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "x" })
-	if !strings.Contains(r.Notice, fmt.Sprintf("question #%d from Bob", ask.QuestionID)) || !strings.Contains(r.Notice, "which flag") {
+	if !strings.Contains(r.Notice, "💬 teamx · Bob") || !strings.Contains(r.Notice, "which flag") || strings.Contains(r.Notice, "#") {
 		t.Fatalf("notice: %q", r.Notice)
 	}
-	if !strings.Contains(r.Context, "show them to your operator first") {
+	// the rule comes from the server, so agents of old clients get it too: the number is
+	// only for team_reply and is not shown to the operator
+	if !strings.Contains(r.Context, "show them to your operator first") ||
+		!strings.Contains(r.Context, "do not show the question number to the operator") ||
+		!strings.Contains(r.Context, "💬 `teamx · <Name> спрашивает`") || !strings.Contains(r.Context, "🔴 `teamx · <Name> · срочно`") ||
+		!strings.Contains(r.Context, "↪ `ответил сам`") || !strings.Contains(r.Context, "```text") ||
+		!strings.Contains(r.Context, fmt.Sprintf("team_reply(question_id=%d, answer=...) (the number is for team_reply only; do not show it to the operator)", ask.QuestionID)) ||
+		strings.Contains(r.Context, fmt.Sprintf("#%d", ask.QuestionID)) {
 		t.Fatalf("inbox heading lacks the rule:\n%s", r.Context)
 	}
 	if r := ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "y" }); r.Notice != "" {
@@ -439,7 +452,7 @@ func TestInboxNoticeOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = ev(t, s, api.Prompt, "b1", bob, func(e *api.Event) { e.Text = "z" })
-	if !strings.Contains(r.Notice, fmt.Sprintf("answered your question #%d: EXPORT_V2", ask.QuestionID)) {
+	if !strings.Contains(r.Notice, "✅ teamx · Alice") || !strings.Contains(r.Notice, "answered your question: EXPORT_V2") || strings.Contains(r.Context, fmt.Sprintf("#%d", ask.QuestionID)) {
 		t.Fatalf("answer notice: %q", r.Notice)
 	}
 	if r := ev(t, s, api.Prompt, "b1", bob, func(e *api.Event) { e.Text = "w" }); r.Notice != "" {

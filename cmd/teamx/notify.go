@@ -69,17 +69,7 @@ func (n osNotifier) Notify(title, text string) {
 	if cmd == nil {
 		return
 	}
-	if cmd.Run() == nil || n.goos != "windows" {
-		return
-	}
-	// no toast (older Windows, no desktop): a message box through msg.exe
-	if p, err := exec.LookPath("msg.exe"); err == nil {
-		user := os.Getenv("USERNAME")
-		if user == "" {
-			user = "*"
-		}
-		_ = exec.CommandContext(ctx, p, user, "/TIME:60", title+": "+text).Run()
-	}
+	_ = cmd.Run()
 }
 
 // winToast shows $env:TEAMX_NOTIFY_TITLE / TEXT as a Windows toast under PowerShell's

@@ -148,7 +148,7 @@ func (s *Service) Standup(ctx context.Context, window time.Duration, repo, user 
 
 	// decisions, findings, lessons
 	where, args = filter([]any{from}, "repo", "user_key")
-	rows, err = s.pool.Query(ctx, `SELECT user_key,user_name,repo,task,kind,text,ts FROM knowledge WHERE ts >= $1`+where+
+	rows, err = s.pool.Query(ctx, `SELECT user_key,user_name,repo,task,kind,text,ts FROM knowledge WHERE ts >= $1 AND duplicate_of IS NULL`+where+
 		` ORDER BY ts DESC LIMIT `+strconv.Itoa(standupLimit), args...)
 	if err != nil {
 		return out, err

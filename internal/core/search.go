@@ -63,11 +63,14 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 		limit = searchDefaultLimit
 	}
 	limit = min(limit, searchMaxLimit)
-	// with semantic search on, more full-text candidates go into the fusion
-	sem := s.semantic(ctx, query, repo, min(limit*3, searchCandidates))
+	// the query embedding (at most queryEmbedTimeout) runs while full-text search does; with
+	// semantic search on, more full-text candidates go into the fusion
 	n := limit
-	if sem != nil {
+	var semc chan []semHit
+	if s.cfg.Embed.enabled() {
 		n = min(limit*3, searchCandidates)
+		semc = make(chan []semHit, 1)
+		go func() { semc <- s.semantic(ctx, query, repo, n) }()
 	}
 	for _, op := range []string{" & ", " | "} {
 		if op == " | " && len(terms) == 1 {
@@ -75,6 +78,9 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 		}
 		hits, err := s.search(ctx, tsquery(terms, op), repo, n)
 		if err != nil {
+			if semc != nil {
+				<-semc
+			}
 			return out, err
 		}
 		if len(hits) > 0 {
@@ -82,8 +88,14 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 			break
 		}
 	}
+	var sem []semHit
+	if semc != nil {
+		sem = <-semc
+	}
 	if len(sem) > 0 {
 		out.Hits = s.fuse(out.Hits, sem, limit)
+	} else if len(out.Hits) > limit {
+		out.Hits = out.Hits[:limit]
 	}
 	return out, nil
 }
@@ -102,7 +114,7 @@ func (s *Service) search(ctx context.Context, tsq, repo string, limit int) ([]ap
 	// constant, estimates its selectivity and uses the GIN indexes. Plan per call
 	// (QueryExecModeExec): a generic plan ignores the selectivity too.
 	sql := `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, ` + strings.Replace(score, "%s", "ts", 1) + ` AS score
-	      FROM knowledge WHERE ` + where + ` ORDER BY score DESC LIMIT $2),
+	      FROM knowledge WHERE ` + where + ` AND duplicate_of IS NULL ORDER BY score DESC LIMIT $2),
 	s AS (SELECT 'session' AS kind, id, heartbeat_at AS ts, user_name, repo, task,
 	             'goal: ' || goal || ' | plan: ' || plan || ' | latest result: ' || progress AS text,
 	             ` + strings.Replace(score, "%s", "heartbeat_at", 1) + ` AS score

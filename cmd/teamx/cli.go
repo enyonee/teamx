@@ -40,10 +40,10 @@ func (x *cli) actor() api.Actor { return ident.Actor(x.cwd, cliAgent) }
 // refusePrivate stops a command that sends something to the team when this directory is
 // private, as the MCP tools and hooks do; reading commands are not affected.
 func (x *cli) refusePrivate(cmd string) error {
-	if why := privacy.Why(x.cwd, ident.Repo(x.cwd)); why != "" {
-		return fmt.Errorf("teamx %s is off here: this directory is private (%s), nothing is sent to the team. "+
+	if why := privacy.WhySession(x.cwd, ident.Repo(x.cwd), hook.SessionHere(x.cwd)); why != "" {
+		return fmt.Errorf("teamx %s is off here: this directory or session is private (%s), nothing is sent to the team. "+
 			"Reading (now, search, inbox, standup, watch) works; to share, run it outside the private "+
-			"directory or repository, or unset TEAMX_PRIVATE", cmd, why)
+			"directory or repository, or unset TEAMX_PRIVATE / run `teamx private off`", cmd, why)
 	}
 	return nil
 }
@@ -297,7 +297,9 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 		}
 		sid := *session
 		o := followOpts{interval: *interval, once: *once, session: sid, stateDir: spool.StateDir(),
-			notify: func() bool { return client.NotifyOn() && !hook.Quiet(sid) }}
+			// the user's notifier (no session of its own) honours the quiet mode of the session
+			// an item wakes
+			notify: func(evSession string) bool { return client.NotifyOn() && !hook.Quiet(sid) && !hook.Quiet(evSession) }}
 		if *once || *notifier {
 			// an agent's follower: quiet mode stops it (a person's own --follow keeps running)
 			o.quiet = func() bool { return hook.Quiet(sid) }

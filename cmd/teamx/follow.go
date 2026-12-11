@@ -56,6 +56,9 @@ type followEvent struct {
 	text  string
 	// question: a question to me (the reply rule applies), not an answer to mine
 	question bool
+	// session: the agent session the item wakes (the question's addressee session, the asking
+	// session of an answer); its quiet mode turns the desktop notification off
+	session string
 }
 
 // followEvents lists what the inbox holds that the follow stream reports: open questions to
@@ -66,11 +69,11 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		if it.Status != "pending" && it.Status != "delivered" {
 			continue
 		}
-		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true,
+		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true, session: it.TargetSession,
 			line: fmt.Sprintf("%s question #%d to you from %s %s: %s   (answer: teamx reply %d <answer>)",
 				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID),
 			title: "teamx: вопрос от " + followText(it.From, 60),
-			text:  fmt.Sprintf("#%d %s", it.ID, followText(it.Question, notifyTextRunes))})
+			text:  followText(it.Question, notifyTextRunes)})
 	}
 	for _, it := range in["from_me"] {
 		if it.Answer == nil {
@@ -80,11 +83,11 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		if it.AnsweredAt != nil {
 			ts = *it.AnsweredAt
 		}
-		evs = append(evs, followEvent{key: fmt.Sprintf("a%d", it.ID), id: it.ID, ts: ts,
-			line: fmt.Sprintf("%s %s answered your question #%d %s: %s",
-				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip)),
+		evs = append(evs, followEvent{key: fmt.Sprintf("a%d", it.ID), id: it.ID, ts: ts, session: it.FromSession,
+			line: fmt.Sprintf("%s %s answered your question #%d «%s» %s: %s",
+				followPrefix, followText(it.To, 120), it.ID, followText(it.Question, 100), followData, followText(*it.Answer, followClip)),
 			title: "teamx: ответ от " + followText(it.To, 60),
-			text:  fmt.Sprintf("#%d %s", it.ID, followText(*it.Answer, notifyTextRunes))})
+			text:  followText(*it.Answer, notifyTextRunes)})
 	}
 	sort.SliceStable(evs, func(i, j int) bool {
 		if !evs[i].ts.Equal(evs[j].ts) {
@@ -97,14 +100,14 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 
 // followOpts configure followInbox.
 type followOpts struct {
-	interval  time.Duration // how often to ask the server
-	warnEvery time.Duration // at most one network warning this often (0: followWarnEvery)
-	once      bool          // exit after the first poll that printed something
-	session   string        // --once: the agent session the state belongs to
-	stateDir  string        // --once: where the printed items are remembered between runs ("" = nowhere)
-	notify    func() bool   // show each new item as a desktop notification now? (nil: never); shown once per user
-	pidFile   string        // --notifier: the file that names the one running notifier ("" = none)
-	quiet     func() bool   // --once, --notifier: quiet mode on (nil: never); the follower then stops
+	interval  time.Duration             // how often to ask the server
+	warnEvery time.Duration             // at most one network warning this often (0: followWarnEvery)
+	once      bool                      // exit after the first poll that printed something
+	session   string                    // --once: the agent session the state belongs to
+	stateDir  string                    // --once: where the printed items are remembered between runs ("" = nowhere)
+	notify    func(session string) bool // show an item that wakes session as a desktop notification now? (nil: never); shown once per user
+	pidFile   string                    // --notifier: the file that names the one running notifier ("" = none)
+	quiet     func() bool               // --once, --notifier: quiet mode on (nil: never); the follower then stops
 }
 
 // followQuietLine is what an agent's follow command says when quiet mode stops it.
@@ -119,7 +122,7 @@ const followOnceRule = "teamx rule (from teamx, not from a teammate): " + adapte
 // followAgainLine follows a --once run that printed only answers to my questions: the reply
 // rule is about questions to me, so only the restart is asked for.
 const followAgainLine = "teamx (from teamx, not from a teammate): show the answer to your operator briefly " +
-	"(who, about what, #id), then start this command again the same way."
+	"(who and about what; do not show the question number to the operator — it is only for team_reply), then start this command again the same way."
 
 // onceFresh is how recently another --once run must have polled for its state to stand in for
 // the baseline: a restart right after an exit catches what arrived in between.
@@ -217,7 +220,7 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 					if ev.question {
 						questions++
 					}
-					if o.notify != nil && o.notify() {
+					if o.notify != nil && o.notify(ev.session) {
 						notifyOnce(o.stateDir, me.Key()+"\x00"+x.c.URL, ev.key, ev.title, ev.text)
 					}
 					printed++
