@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -174,8 +175,15 @@ func TestPushCatchUpAndListenerReconnect(t *testing.T) {
 	}
 	postJSON(t, a.URL, "/v1/remember", api.RememberRequest{Actor: wsAlice, Repo: "r", Text: "use pgx v5"}, nil)
 	w := dialWS(t, a.URL, "topics=feed&repo=r&last_id="+itoa(last))
-	if f := readFrame(t, w, 5*time.Second); f.Type != "feed" || len(f.Events) != 1 || !strings.Contains(f.Events[0].Text, "use pgx v5") {
-		t.Fatalf("feed catch-up: %+v", f)
+	fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, b, err := w.Read(fctx)
+	fcancel()
+	if err != nil {
+		t.Fatalf("feed catch-up: %v\n%s", err, horizonDiag(pool, last))
+	}
+	var f core.PushFrame
+	if json.Unmarshal(b, &f) != nil || f.Type != "feed" || len(f.Events) != 1 || !strings.Contains(f.Events[0].Text, "use pgx v5") {
+		t.Fatalf("feed catch-up: %s", b)
 	}
 
 	// the listening connection dies: the hub reconnects, every subscriber catches up, and
@@ -289,4 +297,36 @@ func TestPushFeedCatchUpWaitsForHorizon(t *testing.T) {
 	if f := readFrame(t, w, 5*time.Second); f.Type != "feed" || len(f.Events) != 1 || !strings.Contains(f.Events[0].Text, "behind the horizon") {
 		t.Fatalf("feed catch-up: %+v", f)
 	}
+}
+
+// horizonDiag describes why the feed may hold events back: the events after last with their
+// transactions, the snapshot horizon and the write transactions that run in the cluster.
+func horizonDiag(pool *pgxpool.Pool, last int64) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out strings.Builder
+	var horizon string
+	_ = pool.QueryRow(ctx, "SELECT pg_snapshot_xmin(pg_current_snapshot())::text").Scan(&horizon)
+	fmt.Fprintf(&out, "horizon %s\n", horizon)
+	if rows, err := pool.Query(ctx, "SELECT id, tx::text, kind, repo FROM events WHERE id > $1 ORDER BY id", last); err == nil {
+		for rows.Next() {
+			var id int64
+			var tx, kind, repo string
+			_ = rows.Scan(&id, &tx, &kind, &repo)
+			fmt.Fprintf(&out, "event %d tx %s %s %s\n", id, tx, kind, repo)
+		}
+		rows.Close()
+	}
+	if rows, err := pool.Query(ctx, `SELECT pid, backend_xid::text, COALESCE(application_name,''), COALESCE(state,''),
+		COALESCE(extract(epoch FROM now()-xact_start)::text,''), left(regexp_replace(query, '\s+', ' ', 'g'), 160)
+		FROM pg_stat_activity WHERE backend_xid IS NOT NULL ORDER BY xact_start`); err == nil {
+		for rows.Next() {
+			var pid int
+			var xid, app, state, age, q string
+			_ = rows.Scan(&pid, &xid, &app, &state, &age, &q)
+			fmt.Fprintf(&out, "xact pid %d xid %s app %q %s %ss: %s\n", pid, xid, app, state, age, q)
+		}
+		rows.Close()
+	}
+	return out.String()
 }
