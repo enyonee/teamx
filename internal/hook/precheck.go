@@ -22,33 +22,6 @@ import (
 // precheckTimeout bounds the warning before an edit: the agent waits for it.
 const precheckTimeout = 1500 * time.Millisecond
 
-// PrecheckRequest is the body of POST /v1/precheck: which of these files of the repository did
-// a live session of another person change recently? The server records nothing.
-//
-// The server side lives in internal/api with the same JSON; this client copy keeps the hook
-// independent of the server's types.
-type PrecheckRequest struct {
-	Session string   `json:"session"`
-	UserKey string   `json:"user_key"`
-	Repo    string   `json:"repo"`
-	Task    string   `json:"task"`
-	Paths   []string `json:"paths"`
-}
-
-// PrecheckConflict is one file a teammate's live session changed recently.
-type PrecheckConflict struct {
-	Path      string    `json:"path"`
-	User      string    `json:"user"`
-	Session   string    `json:"session"`
-	Task      string    `json:"task"`
-	LastTouch time.Time `json:"last_touch"`
-}
-
-// PrecheckResponse is the answer of POST /v1/precheck.
-type PrecheckResponse struct {
-	Conflicts []PrecheckConflict `json:"conflicts"`
-}
-
 // precheck warns the agent before an edit of files that a teammate's live session changed
 // recently, once per file and session. It never blocks: no answer, a slow server, an old
 // server without /v1/precheck (404) or any error means no warning.
@@ -84,9 +57,9 @@ func precheck(pe adapter.PreEditor, agent, native, session, cwd string, paths []
 		if len(ask) == 0 {
 			continue
 		}
-		req := PrecheckRequest{Session: session, UserKey: e.Actor.Key(), Repo: e.Repo, Task: e.Task, Paths: ask}
+		req := api.PrecheckRequest{Session: session, UserKey: e.Actor.Key(), Repo: e.Repo, Task: e.Task, Paths: ask}
 		ctx, cancel := context.WithTimeout(context.Background(), precheckTimeout)
-		var resp PrecheckResponse
+		var resp api.PrecheckResponse
 		err := c.Do(ctx, "POST", "/v1/precheck", req, &resp)
 		cancel()
 		if err != nil {
@@ -116,14 +89,14 @@ func precheck(pe adapter.PreEditor, agent, native, session, cwd string, paths []
 	return nil
 }
 
-func conflictLine(x PrecheckConflict) string {
+func conflictLine(x api.PrecheckConflict) string {
 	task := clean(x.Task, 80)
 	if task == "" {
 		task = "-"
 	}
 	when := ""
-	if !x.LastTouch.IsZero() {
-		when = ", last change " + x.LastTouch.Local().Format("15:04")
+	if t, err := time.Parse(time.RFC3339, x.LastTouch); err == nil {
+		when = ", last change " + t.Local().Format("15:04")
 	}
 	return fmt.Sprintf("- %s: %s (task %s, session %s%s)", clean(x.Path, 200), clean(x.User, 80), task,
 		clean(x.Session, 16), when)

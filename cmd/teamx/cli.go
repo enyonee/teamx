@@ -208,6 +208,9 @@ func (x *cli) nowCmd(args []string) error {
 		if s.Task != "" {
 			head += " — task " + s.Task
 		}
+		if s.Waiting != "" {
+			head += " — " + s.Waiting
+		}
 		fmt.Fprintln(x.out, head)
 		field := func(label, v string) {
 			if strings.TrimSpace(v) != "" {

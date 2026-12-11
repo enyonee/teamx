@@ -62,12 +62,26 @@ func (x *cli) standup(args []string) error {
 			fmt.Fprintf(x.out, "  sessions (%d):\n", len(p.Sessions))
 		}
 		for _, s := range p.Sessions {
+			if s.Kind == "cron" {
+				line := fmt.Sprintf("%s, %d scheduled %s, last %s", s.Agent, s.Runs, plural(s.Runs, "run", "runs"), x.age(s.Heartbeat))
+				if r == "" && s.Repo != "" {
+					line += ", " + s.Repo
+				}
+				fmt.Fprintf(x.out, "    - %s\n", line)
+				if strings.TrimSpace(s.Result) != "" {
+					fmt.Fprintf(x.out, "        latest: %s\n", oneLine(s.Result, 200))
+				}
+				continue
+			}
 			head := fmt.Sprintf("%s, %s, %d %s, last active %s", s.Agent, s.Status, s.Turns, plural(s.Turns, "turn", "turns"), x.age(s.Heartbeat))
 			if r == "" && s.Repo != "" {
 				head += ", " + s.Repo
 			}
 			if s.Task != "" {
 				head += ", task " + s.Task
+			}
+			if s.Waiting != "" {
+				head += ", " + s.Waiting
 			}
 			fmt.Fprintf(x.out, "    - %s\n", head)
 			if strings.TrimSpace(s.Goal) != "" {

@@ -148,6 +148,9 @@ func serve(args []string) error {
 	hops := fs.Int("max-hops", 4, "longest chain of questions asked while answering questions")
 	idle := fs.Duration("session-idle", 2*time.Hour, "close an active session after this long without events")
 	handoffs := fs.Duration("handoff-retention", 30*24*time.Hour, "delete task handoffs of sessions closed longer ago than this")
+	embedURL := fs.String("embed-url", os.Getenv("TEAMX_EMBED_URL"), "OpenAI-compatible embeddings API base (default https://api.openai.com/v1 when a key is set)")
+	embedModel := fs.String("embed-model", env("TEAMX_EMBED_MODEL", "text-embedding-3-small"), "embedding model (must return 1536 numbers)")
+	embedEvery := fs.Duration("embed-interval", 15*time.Second, "how often new decisions and session summaries are embedded")
 	_ = fs.Parse(args)
 	if *dbURL == "" {
 		return errors.New("database URL is not set: pass --database-url or set TEAMX_DATABASE_URL")
@@ -168,7 +171,26 @@ func serve(args []string) error {
 		log.Info("migrations applied", "versions", applied)
 	}
 	svc := core.New(pool, core.Config{DigestChars: *digest, QuestionTTL: *ttl, MaxHops: *hops, SessionIdle: *idle,
-		HandoffRetention: *handoffs})
+		HandoffRetention: *handoffs,
+		// the key comes only from the environment, so it never shows in the process list
+		Embed: core.EmbedConfig{URL: *embedURL, Model: *embedModel, APIKey: os.Getenv("TEAMX_EMBED_API_KEY")}})
+	if os.Getenv("TEAMX_EMBED_API_KEY") != "" && *embedEvery > 0 {
+		log.Info("semantic search on", "model", *embedModel, "every", embedEvery.String())
+		go func() {
+			t := time.NewTicker(*embedEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if err := svc.EmbedPending(ctx); err != nil && ctx.Err() == nil {
+						log.Warn("embedding failed", "err", err)
+					}
+				}
+			}
+		}()
+	}
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()

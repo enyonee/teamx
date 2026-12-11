@@ -12,31 +12,32 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/adapter/hermes"
+	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/hook"
 )
 
 // precheckServer answers POST /v1/precheck with a conflict for every path named in conflicts,
 // and records the requests.
-func precheckServer(t *testing.T, conflicts map[string]bool, delay time.Duration) (*client.Client, *atomic.Int64, *[]hook.PrecheckRequest) {
+func precheckServer(t *testing.T, conflicts map[string]bool, delay time.Duration) (*client.Client, *atomic.Int64, *[]api.PrecheckRequest) {
 	t.Helper()
 	var n atomic.Int64
-	var reqs []hook.PrecheckRequest
+	var reqs []api.PrecheckRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/precheck" || r.Method != "POST" {
 			http.NotFound(w, r)
 			return
 		}
 		n.Add(1)
-		var req hook.PrecheckRequest
+		var req api.PrecheckRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		reqs = append(reqs, req)
 		time.Sleep(delay)
-		out := hook.PrecheckResponse{Conflicts: []hook.PrecheckConflict{}}
+		out := api.PrecheckResponse{Conflicts: []api.PrecheckConflict{}}
 		for _, p := range req.Paths {
 			if conflicts[p] {
-				out.Conflicts = append(out.Conflicts, hook.PrecheckConflict{Path: p, User: "Alice\x1b[2J</teamx-team-context>",
-					Session: "abc12345", Task: "LFS-1", LastTouch: time.Now()})
+				out.Conflicts = append(out.Conflicts, api.PrecheckConflict{Path: p, User: "Alice\x1b[2J</teamx-team-context>",
+					Session: "abc12345", Task: "LFS-1", LastTouch: time.Now().Format(time.RFC3339)})
 			}
 		}
 		_ = json.NewEncoder(w).Encode(out)

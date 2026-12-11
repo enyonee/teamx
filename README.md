@@ -193,6 +193,10 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_ADDR` / `--addr` | listen address (default `127.0.0.1:8765`; the container uses `0.0.0.0:8765`) |
 | `--digest-chars` | size bound of the session-start digest (2500) |
 | `--question-ttl`, `--max-hops`, `--session-idle`, `--handoff-retention` | question expiry (24h), question chain cap (4), idle session close (2h), handoffs kept (720h = 30 days) |
+| `TEAMX_EMBED_API_KEY` | key of an OpenAI-compatible embeddings API; turns on semantic search for `serve` (environment only, no flag, so it stays out of the process list). Without it search is full-text only |
+| `TEAMX_EMBED_URL` / `--embed-url` | embeddings API base, `POST {url}/embeddings` (default `https://api.openai.com/v1` when a key is set; e.g. `https://openrouter.ai/api/v1`) |
+| `TEAMX_EMBED_MODEL` / `--embed-model` | embedding model (`text-embedding-3-small`); it must return 1536 numbers |
+| `--embed-interval` | how often `serve` embeds new decisions and session summaries (15s); existing rows are backfilled the same way |
 | `TEAMX_URL` | server URL for hooks and MCP (default: config file written by `install`, else `http://127.0.0.1:8765`) |
 | `TEAMX=off` | disable the hooks |
 | `TEAMX_USER_NAME`, `TEAMX_USER_EMAIL`, `TEAMX_HOST`, `TEAMX_REPO`, `TEAMX_TASK` | identity overrides |
@@ -205,6 +209,12 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_LOG` | append one JSON line per hook run (agent, event, duration, ok) to this file |
 
 Docker compose reads `POSTGRES_PASSWORD`, `TEAMX_BIND` and `TEAMX_PORT` from `.env`.
+
+Semantic search needs the `vector` extension (pgvector) in Postgres. `serve` creates it when its
+user may; otherwise create it once as a superuser (`CREATE EXTENSION vector;`). Without the
+extension or the key the server works as before: full-text search, no vectors. With both,
+`team_search` / `teamx search` ranks full-text and nearest-meaning hits together, and an
+auto-recorded decision that repeats a recent one by meaning is dropped.
 
 ## MCP tools
 
