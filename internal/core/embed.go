@@ -116,13 +116,15 @@ func (s *Service) vectorSchema(ctx context.Context) string {
 // ensureVector installs pgvector when the database user may, and adds the vector columns and
 // indexes when the extension exists. It never fails the start: without pgvector one line is
 // logged and semantic search stays off. Runs on every start under the migration lock, so an
-// extension installed later (by the cluster operator) is picked up by the next start.
+// extension installed later (by the cluster operator) is picked up by the next start. The
+// extension goes to the public schema, so a server bound to its own schema (tests) does not
+// own it.
 func ensureVector(ctx context.Context, conn *pgxpool.Conn) {
 	var v int
 	if err := conn.QueryRow(ctx, "SELECT COALESCE(max(version), 0) FROM schema_migrations").Scan(&v); err != nil || v < 8 {
 		return // the columns it indexes (migration 8) are not there yet
 	}
-	_, _ = conn.Exec(ctx, `DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS vector;
+	_, _ = conn.Exec(ctx, `DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS vector SCHEMA public;
 		EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'pgvector: %', SQLERRM; END $$`)
 	var n string
 	if err := conn.QueryRow(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
