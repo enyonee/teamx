@@ -29,6 +29,7 @@ func runPrivate(a adapter.Adapter, native string, ev *api.Event, why string, std
 			resp.Context = frame(body)
 		}
 	}
+	resp.Context = withHint(a, ev, resp.Context)
 	out := a.Render(native, resp)
 	if len(out) == 0 {
 		return nil

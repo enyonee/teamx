@@ -93,6 +93,14 @@ type MultiParser interface {
 	ParseAll(native string, input []byte) ([]*api.Event, error)
 }
 
+// SessionHinter is implemented by adapters that add teamx's own instruction to the context of
+// a session start, outside the teammates' data block. source is the native start source
+// (Claude Code: startup, resume, clear, compact); exe is the teamx binary rendered for a command
+// line. An empty hint adds nothing.
+type SessionHinter interface {
+	SessionHint(source, exe string) string
+}
+
 // Deferrer is implemented by adapters whose agent gives some hooks too little time to talk to
 // the server (Codex kills SessionEnd hooks after 1–3 s). For those events the runner writes
 // the event to the local spool and delivers it from a detached background process.

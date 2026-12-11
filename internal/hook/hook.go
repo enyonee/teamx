@@ -24,6 +24,7 @@ import (
 	"github.com/enyonee/teamx/internal/adapter"
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
+	"github.com/enyonee/teamx/internal/cmdline"
 	"github.com/enyonee/teamx/internal/ident"
 	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
@@ -184,7 +185,8 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 	if spool.Pending(spool.Dir()) {
 		_ = spool.StartFlusher() // the server is reachable: deliver what earlier hooks left behind
 	}
-	resp := api.EventResponse{Context: frame(strings.Join(contexts, "\n\n")), Notice: strings.Join(notices, "\n")}
+	resp := api.EventResponse{Context: withHint(a, evs[0], frame(strings.Join(contexts, "\n\n"))),
+		Notice: strings.Join(notices, "\n")}
 	if out := a.Render(native, resp); len(out) > 0 {
 		_, err = stdout.Write(out)
 	}
@@ -219,6 +221,34 @@ func frame(ctx string) string {
 	}
 	ctx = frameTag.ReplaceAllString(ctx, "<${1}${2}\u200b")
 	return frameOpen + "\n" + framePreamble + "\n\n" + ctx + "\n" + frameClose
+}
+
+// exePath is the teamx binary that runs this hook; tests replace it.
+var exePath = os.Executable
+
+// withHint appends the adapter's session-start hint (teamx's own instruction, outside the
+// teammates' data block) to the context of a session start.
+func withHint(a adapter.Adapter, ev *api.Event, ctx string) string {
+	h, ok := a.(adapter.SessionHinter)
+	if !ok || ev == nil || ev.Type != api.SessionStart {
+		return ctx
+	}
+	bin, err := exePath()
+	if err != nil {
+		return ctx
+	}
+	exe, err := cmdline.Executable(bin)
+	if err != nil {
+		return ctx
+	}
+	hint := h.SessionHint(ev.Source, exe)
+	switch {
+	case hint == "":
+		return ctx
+	case strings.TrimSpace(ctx) == "":
+		return hint
+	}
+	return ctx + "\n\n" + hint
 }
 
 // downWindow is how long hooks skip a server after failing to reach it.

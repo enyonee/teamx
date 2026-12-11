@@ -66,6 +66,7 @@ Usage:
   teamx now [--repo R] [--task T] [--all] [--json]       who is doing what (default: this repository)
   teamx ask <name> <question…> [--json]                  ask a teammate; stored context answers at once
   teamx inbox [--json]                                   questions to you and your own questions
+  teamx inbox --follow [--interval 5s] [--last N]        one line per new question to you / answer to yours
   teamx reply <id> <answer…> [--json]                    answer a question
   teamx remember <text…> [--kind decision|finding|lesson] [--json]
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
@@ -348,7 +349,7 @@ func (x *cli) runCmd(ctx context.Context, cmd string, args []string) error {
 	case "ask":
 		return x.ask(args)
 	case "inbox":
-		return x.inbox(args)
+		return x.inboxCtx(ctx, args)
 	case "reply":
 		return x.reply(args)
 	case "remember":

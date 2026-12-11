@@ -265,15 +265,27 @@ func (x *cli) ask(args []string) error {
 
 // ---------------------------------------------------------------- inbox
 
-func (x *cli) inbox(args []string) error {
+func (x *cli) inbox(args []string) error { return x.inboxCtx(context.Background(), args) }
+
+func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	fs := newFlags("inbox", x.errw)
 	asJSON := fs.Bool("json", false, "machine-readable output")
+	follow := fs.Bool("follow", false, "keep running and print one line per new question to you or answer to yours")
+	interval := fs.Duration("interval", 5*time.Second, "--follow: how often to ask the server")
+	warnEvery := fs.Duration("warn-every", 10*time.Minute, "--follow: at most one warning this often while the server is unreachable")
+	last := fs.Int("last", 0, "--follow: also print the last N items already in the inbox")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) > 0 {
-		return errors.New("usage: teamx inbox [--json]")
+	if len(rest) > 0 || (*follow && *asJSON) {
+		return errors.New("usage: teamx inbox [--json] | teamx inbox --follow [--interval 5s] [--last N]")
+	}
+	if *follow {
+		if *interval < time.Second {
+			return errors.New("--interval must be at least 1s")
+		}
+		return x.followInbox(ctx, *interval, max(*warnEvery, *interval), max(*last, 0))
 	}
 	me := x.actor()
 	var out map[string][]core.InboxItem
