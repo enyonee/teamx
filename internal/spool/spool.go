@@ -182,3 +182,20 @@ var StartFlusher = func() error {
 	}
 	return cmd.Process.Release()
 }
+
+// Detach starts this teamx binary with args detached from the caller, like StartFlusher (no
+// stdio; the agent neither waits for it nor kills it with the hook).
+func Detach(args ...string) error {
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd, err := startDetached(bin, args...)
+	if err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// Alive reports whether a process with this id exists (always true where that cannot be told).
+func Alive(pid int) bool { return pid > 0 && alive(pid) }

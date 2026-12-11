@@ -11,7 +11,7 @@ import (
 // Inspect implements adapter.Adapter: hooks in the user settings and the project's
 // settings.local.json, the MCP server in ~/.claude.json (top level or per project) or .mcp.json.
 func (a Adapter) Inspect(projectDir string) adapter.Installation {
-	in := adapter.Installation{Home: claudeDir(), Hooks: map[string][]string{}, EditEvent: "PostToolUse"}
+	in := adapter.Installation{Home: claudeDir(), Hooks: map[string][]string{}, EditEvent: "PostToolUse", PreEditEvent: "PreToolUse"}
 	for _, p := range []string{filepath.Join(in.Home, "settings.json"), filepath.Join(projectDir, ".claude", "settings.local.json")} {
 		if adapter.ReadJSONHooks(p, a.Name(), in.Hooks) {
 			in.Files = append(in.Files, p)

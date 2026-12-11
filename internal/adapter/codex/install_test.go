@@ -141,8 +141,10 @@ func TestInstallUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := readHooks(t, hooksPath)
-	if len(h.Hooks["PreToolUse"]) != 2 || h.Hooks["PreToolUse"][1].Hooks[0]["command"] != "guard" {
-		t.Fatalf("foreign PreToolUse changed: %+v", h.Hooks["PreToolUse"])
+	// the foreign PreToolUse groups stay as they were, ours (the warning before an edit) follows them
+	if pre := h.Hooks["PreToolUse"]; len(pre) != 3 || pre[1].Hooks[0]["command"] != "guard" ||
+		pre[2].Matcher != "apply_patch" || pre[2].Hooks[0]["command"] != hookCommand(bin, "PreToolUse") {
+		t.Fatalf("PreToolUse: %+v", h.Hooks["PreToolUse"])
 	}
 	ss := h.Hooks["SessionStart"]
 	if len(ss) != 2 || ss[0].Hooks[0]["command"] != "other-start" || ss[1].Hooks[0]["command"] != hookCommand(bin, "SessionStart") {

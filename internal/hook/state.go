@@ -1,0 +1,182 @@
+package hook
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/enyonee/teamx/internal/client"
+	"github.com/enyonee/teamx/internal/spool"
+)
+
+// Small client state that is not an event lives in spool.StateDir(), never in the spool:
+//
+//	quiet.json        sessions in quiet mode (teamx quiet on): id -> since
+//	sessions.json     the latest agent sessions seen by the hooks, for `teamx quiet` without --session
+//	precheck/<h>.json files a session was already warned about before an edit
+//
+// Every write is best effort: a missing or unreadable file only loses the convenience.
+
+// stateKeep bounds how long entries of quiet.json and sessions.json are kept.
+const stateKeep = 30 * 24 * time.Hour
+
+// sessionsKeep is how many recent sessions sessions.json remembers.
+const sessionsKeep = 50
+
+func readJSON(path string, v any) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && json.Unmarshal(b, v) == nil
+}
+
+// writeJSON writes v atomically (a temporary file in the same directory, then a rename).
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func stateHash(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:8])
+}
+
+// ---------------------------------------------------------------- quiet mode
+
+// QuietEnv reports whether TEAMX_QUIET turns quiet mode on for every session of this process.
+func QuietEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("TEAMX_QUIET"))) {
+	case "1", "on", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// QuietGlobal reports whether quiet mode is on for every session: TEAMX_QUIET or "quiet": true
+// in the client config.
+func QuietGlobal() bool { return QuietEnv() || client.LoadConfig().Quiet }
+
+func quietPath() string { return filepath.Join(spool.StateDir(), "quiet.json") }
+
+func quietSessions() map[string]time.Time {
+	m := map[string]time.Time{}
+	readJSON(quietPath(), &m)
+	return m
+}
+
+// QuietSession reports whether quiet mode is on for this one session (teamx quiet on).
+func QuietSession(session string) bool {
+	if session == "" {
+		return false
+	}
+	_, ok := quietSessions()[session]
+	return ok
+}
+
+// Quiet reports whether the session reacts to teammates quietly: no inbox-follow hint, no
+// follow wake-ups, no answers of its own; questions still wait in the inbox.
+func Quiet(session string) bool { return QuietGlobal() || QuietSession(session) }
+
+// SetQuiet turns quiet mode on or off for one session.
+func SetQuiet(session string, on bool) error {
+	if session == "" {
+		return fmt.Errorf("no session id")
+	}
+	m := quietSessions()
+	now := time.Now()
+	for id, since := range m {
+		if now.Sub(since) > stateKeep {
+			delete(m, id)
+		}
+	}
+	if on {
+		m[session] = now.UTC()
+	} else {
+		delete(m, session)
+	}
+	return writeJSON(quietPath(), m)
+}
+
+// ---------------------------------------------------------------- recent sessions
+
+// RecentSession is one agent session the hooks saw.
+type RecentSession struct {
+	Session string    `json:"session"`
+	Agent   string    `json:"agent"`
+	Cwd     string    `json:"cwd"`
+	Seen    time.Time `json:"seen"`
+}
+
+func sessionsPath() string { return filepath.Join(spool.StateDir(), "sessions.json") }
+
+// RecentSessions lists the sessions the hooks saw, the most recent first.
+func RecentSessions() []RecentSession {
+	var list []RecentSession
+	readJSON(sessionsPath(), &list)
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Seen.After(list[j].Seen) })
+	return list
+}
+
+// rememberSession records that a hook of agent ran for session in cwd; at most once a minute
+// per session, so busy sessions do not rewrite the file on every tool call.
+func rememberSession(agent, session, cwd string) {
+	if session == "" {
+		return
+	}
+	list := RecentSessions()
+	now := time.Now().UTC()
+	for _, s := range list {
+		if s.Session == session && s.Agent == agent && s.Cwd == cwd && now.Sub(s.Seen) < time.Minute {
+			return
+		}
+	}
+	out := []RecentSession{{Session: session, Agent: agent, Cwd: cwd, Seen: now}}
+	for _, s := range list {
+		if s.Session == session || now.Sub(s.Seen) > stateKeep || len(out) >= sessionsKeep {
+			continue
+		}
+		out = append(out, s)
+	}
+	_ = writeJSON(sessionsPath(), out)
+}
+
+// GuessSession picks the session `teamx quiet` means without --session: the most recent one
+// whose directory is cwd or contains it, else the most recent one seen at all.
+func GuessSession(cwd string) (RecentSession, bool) {
+	list := RecentSessions()
+	if len(list) == 0 {
+		return RecentSession{}, false
+	}
+	if cwd != "" {
+		c := filepath.Clean(cwd)
+		for _, s := range list {
+			if s.Cwd != "" && filepath.Clean(s.Cwd) == c {
+				return s, true
+			}
+		}
+		for _, s := range list {
+			if s.Cwd != "" && strings.HasPrefix(c, filepath.Clean(s.Cwd)+string(filepath.Separator)) {
+				return s, true
+			}
+		}
+	}
+	return list[0], true
+}

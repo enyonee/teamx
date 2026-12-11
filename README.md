@@ -196,8 +196,11 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_URL` | server URL for hooks and MCP (default: config file written by `install`, else `http://127.0.0.1:8765`) |
 | `TEAMX=off` | disable the hooks |
 | `TEAMX_USER_NAME`, `TEAMX_USER_EMAIL`, `TEAMX_HOST`, `TEAMX_REPO`, `TEAMX_TASK` | identity overrides |
-| `TEAMX_CONFIG` | path of the client config file (`url`, `private_repos`, `private_paths`; default `~/.config/teamx/config.json`, on Windows `%APPDATA%\teamx\config.json`) |
+| `TEAMX_CONFIG` | path of the client config file (`url`, `private_repos`, `private_paths`, `quiet`, `notify`; default `~/.config/teamx/config.json`, on Windows `%APPDATA%\teamx\config.json`) |
 | `TEAMX_PRIVATE=1` | private session: reads the team's context, publishes nothing (see Private mode) |
+| `TEAMX_QUIET=1` | quiet mode for every session (as `"quiet": true` in the config; see Quiet mode) |
+| `TEAMX_NOTIFY=0` | no desktop notifications of new questions and answers (as `"notify": false` in the config) |
+| `TEAMX_STATE_DIR` | small client state: follow state, quiet sessions, warned files, notification marks (default `~/.local/state/teamx/state`, on Windows `%LOCALAPPDATA%\teamx\state`) |
 | `TEAMX_SPOOL` | local outbox of deferred hook events (default `~/.local/state/teamx/spool`, on Windows `%LOCALAPPDATA%\teamx\spool`) |
 | `TEAMX_LOG` | append one JSON line per hook run (agent, event, duration, ok) to this file |
 
@@ -223,20 +226,46 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
 | `teamx ask <name> <question…>` | asks a teammate: an answer from their stored context at once, their live answer later |
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
-| `teamx inbox --follow [--once [--session ID]] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours; `--once` exits after the first news (network warnings on stderr). Only reads, so the agent's hooks still show the question |
+| `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question |
+| `teamx quiet on\|off\|status [--session ID \| --global]` | quiet mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
 | `teamx reply <id> <answer…>` | answers a question; the first answer stands |
 | `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
 | `teamx watch [--repo R] [--all] [--turns]` | live feed: new sessions, goals, decisions, questions, answers, endings; Ctrl-C stops |
 | `teamx standup [--since 24h] [--user U] [--all]` | per person: tasks, sessions with goal and result, decisions, questions (stored data, no model) |
-| `teamx doctor` | checks the server (URL and its source, version, latency, VPN hint), the hooks (the v0.2 edit hook on its own line) and MCP of Claude, Codex and Hermes (read-only), identity, repository and task, private mode, the spool and the circuit breaker; each line is `ok`, `warn` or `fail` with a fix, exit code 1 on any `fail` |
+| `teamx doctor` | checks the server (URL and its source, version, latency, VPN hint), the hooks (the v0.2 edit hook and the v0.3 pre-edit hook on their own lines) and MCP of Claude, Codex and Hermes (read-only), identity, repository and task, private mode, the spool and the circuit breaker; each line is `ok`, `warn` or `fail` with a fix, exit code 1 on any `fail` |
 
 `teamx doctor` is the first thing to run when the agents seem not to see the team.
 
 **Agents hear questions without waiting for you.** At session start the Claude Code hook asks
-the agent to run `teamx inbox --follow --once` as a background command. It ends when a question
-or an answer arrives, which wakes the session; the agent tells you at once who asked what
-(`#id`), leaves decisions to you and starts the command again. An idle session costs no turns,
-and what arrives during a restart is still reported. Codex and Hermes show questions on the next prompt.
+the agent to run `teamx inbox --follow --once` as a background command (Hermes: its terminal
+tool with `background=true` and `notify=true`). It ends when a question or an answer arrives,
+which wakes the session. A question about a fact from the agent's own work (an MR, tests, what
+changed, a status) the agent answers itself with `team_reply` and shows you the question and its
+answer; a question asking for a decision, an agreement or an opinion it only shows you. Then it
+starts the command again. An idle session costs no turns, and what arrives during a restart is
+still reported. Codex cannot be woken this way and shows questions on the next prompt.
+
+**Desktop notifications.** Every `teamx inbox --follow` shows a new question or answer once as a
+desktop notification (`notify-send` on Linux, `osascript` on macOS, a PowerShell toast or `msg`
+on Windows; no tool, no notification). Several sessions of one person notify once: a mark per
+item in the state directory. For Codex the hooks keep one detached `teamx inbox --follow
+--notifier` per person running (12 h, restarted by the next Codex hook). `TEAMX_NOTIFY=0`,
+`"notify": false` in the config or quiet mode turn notifications off.
+
+**Warning before an edit.** Before Claude Code or Codex edits a file that a live session of
+another person changed in the last hours, the agent gets one warning per file and session
+(who, task, session) and is asked to coordinate through `team_ask`. It never blocks the edit;
+an older server without `/v1/precheck`, a slow answer (over 1.5 s) or a private session give no
+warning. Hermes cannot add context before a tool call and gets the overlap after the edit.
+
+### Quiet mode
+
+`teamx quiet on` (the agent runs it when you ask; teamx tells it the session id) stops one
+session reacting to teammates: no follow hint, its follow command stops, no answers of its own,
+no desktop notifications. Questions still wait in the inbox and show in the teamx block when
+you write to the agent. `teamx quiet on --global`, `"quiet": true` in the config or
+`TEAMX_QUIET=1` do this for every session; `teamx quiet off` undoes it. Warnings before an edit
+stay on: they are about the session's own work. A person's own `teamx inbox --follow` keeps running.
 
 ## Privacy
 

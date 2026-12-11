@@ -9,6 +9,7 @@
 //	teamx spool flush                            deliver events queued by short-lived hooks
 //	teamx now|ask|inbox|reply|remember           the team from a terminal (for people)
 //	teamx watch | standup | doctor               live feed, digest per person, setup check
+//	teamx quiet on|off|status                    stop a session (or all) reacting to teammates
 package main
 
 import (
@@ -66,7 +67,8 @@ Usage:
   teamx now [--repo R] [--task T] [--all] [--json]       who is doing what (default: this repository)
   teamx ask <name> <question…> [--json]                  ask a teammate; stored context answers at once
   teamx inbox [--json]                                   questions to you and your own questions
-  teamx inbox --follow [--once [--session ID]] [--interval 5s]  one line per new question to you / answer to yours
+  teamx inbox --follow [--once] [--session ID] [--interval 5s]  one line (and a desktop notification) per new question to you / answer to yours
+  teamx quiet on|off|status [--session ID | --global]   quiet mode: the agent is not woken by teammates and does not answer them
   teamx reply <id> <answer…> [--json]                    answer a question
   teamx remember <text…> [--kind decision|finding|lesson] [--json]
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
@@ -83,6 +85,9 @@ Environment:
                       on Windows %LOCALAPPDATA%\teamx\spool)
   TEAMX=off           disable hooks
   TEAMX_PRIVATE=1     private session: reads the team's context, shares nothing (see README)
+  TEAMX_QUIET=1       quiet mode for every session (as "quiet": true in the config)
+  TEAMX_NOTIFY=0      no desktop notifications (as "notify": false in the config)
+  TEAMX_STATE_DIR     small client state (default ~/.local/state/teamx/state)
 `
 
 func main() {
@@ -105,6 +110,9 @@ func main() {
 		os.Exit(healthcheckCmd(args, os.Stdout, os.Stderr))
 	case "now", "ask", "inbox", "reply", "remember", "watch", "standup", "search":
 		err = peopleCmd(cmd, args)
+	case "quiet":
+		cwd, _ := os.Getwd()
+		err = quietCmd(args, os.Stdout, os.Stderr, cwd)
 	case "doctor":
 		cwd, _ := os.Getwd()
 		os.Exit(doctorCmd(args, os.Stdout, os.Stderr, cwd))

@@ -2,9 +2,15 @@
 // hooks.json / config.toml wiring.
 //
 // Native events (Codex hooks, enabled by default since 0.170): SessionStart, UserPromptSubmit,
-// Stop, SubagentStop, SessionEnd, and PostToolUse for apply_patch (touch: the files named in the
-// patch). The stdin JSON is close to Claude Code's. Context is injected through
-// hookSpecificOutput.additionalContext on SessionStart, UserPromptSubmit and PostToolUse.
+// Stop, SubagentStop, SessionEnd, PostToolUse for apply_patch (touch: the files named in the
+// patch) and PreToolUse for apply_patch (a warning before an edit of a file a teammate's live
+// session changed; never a block). The stdin JSON is close to Claude Code's. Context is
+// injected through hookSpecificOutput.additionalContext on SessionStart, UserPromptSubmit,
+// PreToolUse and PostToolUse.
+//
+// Codex cannot be woken by a background command, so its SessionStart and UserPromptSubmit
+// hooks keep a detached `teamx inbox --follow --notifier` running that shows a teammate's new
+// question on the desktop (adapter.DesktopNotifier).
 //
 // Codex kills SessionEnd hooks after 1 s by default (3 s at most), so session_end is deferred:
 // the hook writes it to the local spool and a detached process delivers it.
@@ -31,11 +37,11 @@ const (
 	excerptRunes = 30_000
 )
 
-var events = []string{"SessionStart", "UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PostToolUse"}
+var events = []string{"SessionStart", "UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "PostToolUse", "PreToolUse"}
 
 // matchers limit an event's hook to some tools: PostToolUse runs only after apply_patch, Codex's
 // file-editing tool (codex-rs/core/src/tools/hook_names.rs; "Edit" and "Write" are aliases).
-var matchers = map[string]string{"PostToolUse": "apply_patch"}
+var matchers = map[string]string{"PostToolUse": "apply_patch", "PreToolUse": "apply_patch"}
 
 // Adapter implements adapter.Adapter for Codex.
 type Adapter struct{}
@@ -103,6 +109,8 @@ func (Adapter) Parse(native string, input []byte) (*api.Event, error) {
 			return nil, nil
 		}
 		ev.Type, ev.Paths = api.Touch, paths
+	case "PreToolUse":
+		return nil, nil // handled by PreEdit
 	default:
 		return nil, fmt.Errorf("unknown Codex event %q", native)
 	}
@@ -111,12 +119,34 @@ func (Adapter) Parse(native string, input []byte) (*api.Event, error) {
 
 // Observer: only the hooks Render answers can show the server's answer.
 func (Adapter) Observer(native string) bool {
-	return native != "SessionStart" && native != "UserPromptSubmit" && native != "PostToolUse"
+	return native != "SessionStart" && native != "UserPromptSubmit" && native != "PostToolUse" && native != "PreToolUse"
+}
+
+// PreEdit implements adapter.PreEditor: PreToolUse of apply_patch.
+func (Adapter) PreEdit(native string, input []byte) (session, cwd string, paths []string, ok bool) {
+	if native != "PreToolUse" {
+		return "", "", nil, false
+	}
+	var in hookInput
+	if json.Unmarshal(input, &in) != nil || in.ToolName != "" && in.ToolName != "apply_patch" {
+		return "", "", nil, true
+	}
+	return in.SessionID, in.Cwd, PatchPaths(in.ToolInput.Command), true
+}
+
+// RenderPreEdit implements adapter.PreEditor: additionalContext only, no permission decision.
+func (Adapter) RenderPreEdit(native, warning string) []byte {
+	return Adapter{}.Render(native, api.EventResponse{Context: warning})
+}
+
+// DesktopNotify implements adapter.DesktopNotifier.
+func (Adapter) DesktopNotify(native string) bool {
+	return native == "SessionStart" || native == "UserPromptSubmit"
 }
 
 // Render implements adapter.Adapter.
 func (Adapter) Render(native string, resp api.EventResponse) []byte {
-	if (resp.Context == "" && resp.Notice == "") || (native != "SessionStart" && native != "UserPromptSubmit" && native != "PostToolUse") {
+	if (resp.Context == "" && resp.Notice == "") || (native != "SessionStart" && native != "UserPromptSubmit" && native != "PostToolUse" && native != "PreToolUse") {
 		return nil
 	}
 	out := map[string]any{}

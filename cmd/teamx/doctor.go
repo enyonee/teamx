@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -94,7 +96,7 @@ func renderDoctor(checks []check) string {
 
 func runDoctor(cwd string, timeout time.Duration) []check {
 	checks := []check{checkServer(timeout)}
-	checks = append(checks, checkIdentity(cwd), checkRepo(cwd), checkPrivate(cwd))
+	checks = append(checks, checkIdentity(cwd), checkRepo(cwd), checkPrivate(cwd), checkQuiet(), checkNotify())
 	if hook.Disabled() {
 		checks = append(checks, warn("switch", "TEAMX=off is set: every hook does nothing", "unset TEAMX to turn teamx back on"))
 	}
@@ -205,8 +207,9 @@ func checkAgent(agent, cwd string) []check {
 		out = append(out, warn(hooksName, detail, install))
 	default:
 		var missing []string
+		pre := inst.PreEditEvent
 		for _, e := range a.NativeEvents() {
-			if len(inst.Hooks[e]) == 0 && e != edit {
+			if len(inst.Hooks[e]) == 0 && e != edit && e != pre {
 				missing = append(missing, e)
 			}
 		}
@@ -217,7 +220,10 @@ func checkAgent(agent, cwd string) []check {
 			out = append(out, fail(hooksName, "hooks call "+bin+", which no longer exists",
 				"reinstall with the current binary: "+install))
 		case len(missing) > 0:
-			total := len(a.NativeEvents()) - 1 // the edit hook is checked on its own line
+			total := len(a.NativeEvents()) - 1 // the edit hooks are checked on their own lines
+			if pre != "" {
+				total--
+			}
 			out = append(out, warn(hooksName, fmt.Sprintf("%d of %d session events wired, missing %s",
 				total-len(missing), total, strings.Join(missing, ", ")), install))
 		default:
@@ -230,6 +236,16 @@ func checkAgent(agent, cwd string) []check {
 				"not reported (the hook came with teamx v0.2; older installs lack it)", "reinstall: "+install))
 		} else {
 			out = append(out, ok(agent+" edit hook", edit+" wired: edited files are reported, overlaps come back"))
+		}
+		// the warning before an edit came with v0.3
+		if pre != "" {
+			if len(inst.Hooks[pre]) == 0 {
+				out = append(out, warn(agent+" pre-edit hook", pre+" is not wired: no warning before editing a file a "+
+					"teammate's live session changed (the hook came with teamx v0.3)", "reinstall: "+install))
+			} else {
+				out = append(out, ok(agent+" pre-edit hook", pre+" wired: a warning (never a block) before editing a file "+
+					"a teammate's live session changed"))
+			}
 		}
 	}
 	if inst.MCP != "" {
@@ -248,6 +264,33 @@ func checkPrivate(cwd string) check {
 	}
 	return ok("private mode", "off here: sessions publish their goal, progress and decisions to the team "+
 		"(TEAMX_PRIVATE=1, private_repos or private_paths turn it on)")
+}
+
+// checkQuiet shows whether agents react to teammates.
+func checkQuiet() check {
+	switch {
+	case hook.QuietEnv():
+		return ok("quiet mode", "on for every session (TEAMX_QUIET): agents are not woken by teammates and do not answer them")
+	case client.LoadConfig().Quiet:
+		return ok("quiet mode", "on for every session (quiet in "+client.ConfigPath()+"): agents are not woken by teammates")
+	}
+	return ok("quiet mode", "off: agents follow the inbox and answer facts from their own work (`teamx quiet on` for one session)")
+}
+
+// checkNotify shows whether new questions and answers reach the desktop.
+func checkNotify() check {
+	if !client.NotifyOn() {
+		return ok("desktop notifications", "off (TEAMX_NOTIFY=0 or notify false in "+client.ConfigPath()+")")
+	}
+	tool := map[string]string{"darwin": "osascript", "windows": "powershell.exe"}[runtime.GOOS]
+	if tool == "" {
+		tool = "notify-send"
+	}
+	if _, err := exec.LookPath(tool); err != nil {
+		return warn("desktop notifications", "on, but "+tool+" is not on PATH: new questions show only in the agent session",
+			"install "+tool+" (Linux: libnotify) or set TEAMX_NOTIFY=0")
+	}
+	return ok("desktop notifications", "on: a new question or answer shows once through "+tool)
 }
 
 // hookBinary is the executable named by the first teamx hook command.

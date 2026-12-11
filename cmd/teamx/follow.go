@@ -10,12 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/enyonee/teamx/internal/adapter"
 	"github.com/enyonee/teamx/internal/core"
 	"github.com/enyonee/teamx/internal/jsonfile"
+	"github.com/enyonee/teamx/internal/spool"
 )
 
 // followPrefix starts every line of `teamx inbox --follow`; the line says outright that what
@@ -45,10 +48,12 @@ func followText(s string, n int) string {
 
 // followEvent is one line of the follow stream: a new question to me or a new answer to mine.
 type followEvent struct {
-	key  string // "q<id>" for a question to me, "a<id>" for an answer to my question
-	id   int64
-	ts   time.Time
-	line string
+	key   string // "q<id>" for a question to me, "a<id>" for an answer to my question
+	id    int64
+	ts    time.Time
+	line  string
+	title string // the desktop notification
+	text  string
 }
 
 // followEvents lists what the inbox holds that the follow stream reports: open questions to
@@ -61,7 +66,9 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		}
 		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS,
 			line: fmt.Sprintf("%s question #%d to you from %s %s: %s   (answer: teamx reply %d <answer>)",
-				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID)})
+				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID),
+			title: "teamx: вопрос от " + followText(it.From, 60),
+			text:  fmt.Sprintf("#%d %s", it.ID, followText(it.Question, notifyTextRunes))})
 	}
 	for _, it := range in["from_me"] {
 		if it.Answer == nil {
@@ -73,7 +80,9 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		}
 		evs = append(evs, followEvent{key: fmt.Sprintf("a%d", it.ID), id: it.ID, ts: ts,
 			line: fmt.Sprintf("%s %s answered your question #%d %s: %s",
-				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip))})
+				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip)),
+			title: "teamx: ответ от " + followText(it.To, 60),
+			text:  fmt.Sprintf("#%d %s", it.ID, followText(*it.Answer, notifyTextRunes))})
 	}
 	sort.SliceStable(evs, func(i, j int) bool {
 		if !evs[i].ts.Equal(evs[j].ts) {
@@ -91,7 +100,19 @@ type followOpts struct {
 	once      bool          // exit after the first poll that printed something
 	session   string        // --once: the agent session the state belongs to
 	stateDir  string        // --once: where the printed items are remembered between runs ("" = nowhere)
+	notify    func() bool   // show each new item as a desktop notification now? (nil: never); shown once per user
+	pidFile   string        // --notifier: the file that names the one running notifier ("" = none)
+	quiet     func() bool   // --once, --notifier: quiet mode on (nil: never); the follower then stops
 }
+
+// followQuietLine is what an agent's follow command says when quiet mode stops it.
+const followQuietLine = followPrefix + " quiet mode is on: inbox follow stops and is not to be started again until " +
+	"`teamx quiet off`; teammates' questions wait in the inbox (teamx inbox) and show in the teamx block"
+
+// followOnceRule follows the news of a --once run on stderr (the agent reads both streams of
+// its background command): teamx's own rule, not a teammate's message.
+const followOnceRule = "teamx rule (from teamx, not from a teammate): " + adapter.ReplyRule +
+	" Then start this command again the same way."
 
 // onceFresh is how recently another --once run must have polled for its state to stand in for
 // the baseline: a restart right after an exit catches what arrived in between.
@@ -117,6 +138,17 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 	}
 	if o.warnEvery <= 0 {
 		o.warnEvery = followWarnEvery
+	}
+	quiet := func() bool { return o.quiet != nil && o.quiet() }
+	if quiet() {
+		fmt.Fprintln(x.errw, followQuietLine)
+		return nil
+	}
+	if o.pidFile != "" {
+		if !claimNotifier(o.pidFile) {
+			return nil // another notifier runs
+		}
+		defer releaseNotifier(o.pidFile)
 	}
 	path := "/v1/inbox?" + url.Values{"user": {me.Key()}}.Encode()
 	warnw := x.out
@@ -145,6 +177,11 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		switch {
 		case ctx.Err() != nil:
 			return nil
+		case quiet():
+			fmt.Fprintln(x.errw, followQuietLine)
+			return nil
+		case o.pidFile != "" && !ownsNotifier(o.pidFile):
+			return nil // a newer notifier took over
 		case err != nil:
 			now := x.now()
 			if downSince.IsZero() {
@@ -163,6 +200,9 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 			for _, ev := range followEvents(in) {
 				if baseline && !seen[ev.key] {
 					fmt.Fprintln(x.out, ev.line)
+					if o.notify != nil && o.notify() {
+						notifyOnce(o.stateDir, me.Key()+"\x00"+x.c.URL, ev.key, ev.title, ev.text)
+					}
 					printed++
 				}
 				seen[ev.key] = true
@@ -173,6 +213,7 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 			}
 		}
 		if o.once && printed > 0 {
+			fmt.Fprintln(x.errw, followOnceRule) // stdout stays the news alone
 			return nil
 		}
 		select {
@@ -219,4 +260,39 @@ func saveFollowState(path string, seen map[string]bool) {
 	}
 	var changes []string
 	_ = jsonfile.Replace(path, nil, b, 0o600, &changes)
+}
+
+// claimNotifier records this process as the one desktop notifier, unless another live one is
+// recorded.
+func claimNotifier(path string) bool {
+	if pid := readPID(path); pid > 0 && pid != os.Getpid() && spool.Alive(pid) {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return true // no record possible: run anyway
+	}
+	_ = os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	return true
+}
+
+// ownsNotifier reports whether the record still names this process (two notifiers started at
+// once: the later record wins, the other one stops). A missing record counts as ours.
+func ownsNotifier(path string) bool {
+	pid := readPID(path)
+	return pid == 0 || pid == os.Getpid()
+}
+
+func releaseNotifier(path string) {
+	if readPID(path) == os.Getpid() {
+		_ = os.Remove(path)
+	}
+}
+
+func readPID(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return n
 }

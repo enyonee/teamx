@@ -12,7 +12,7 @@ import (
 func (a Adapter) Inspect(string) adapter.Installation {
 	home := codexHome()
 	in := adapter.Installation{Home: home, Used: adapter.DirExists(home), Hooks: map[string][]string{},
-		EditEvent: "PostToolUse"}
+		EditEvent: "PostToolUse", PreEditEvent: "PreToolUse"}
 	if p := filepath.Join(home, "hooks.json"); adapter.ReadJSONHooks(p, a.Name(), in.Hooks) {
 		in.Files = append(in.Files, p)
 	}

@@ -29,6 +29,26 @@ type Config struct {
 	// (`~` allowed; everything below counts, `=dir` only the directory itself) with the same effect.
 	PrivateRepos []string `json:"private_repos,omitempty"`
 	PrivatePaths []string `json:"private_paths,omitempty"`
+	// Quiet turns quiet mode on for every session (as TEAMX_QUIET=1 does): agents get no hint
+	// to follow the inbox, are not woken by teammates' questions and do not answer them on their
+	// own; the questions wait in the inbox and show in the teamx block.
+	Quiet bool `json:"quiet,omitempty"`
+	// Notify false turns off desktop notifications of new questions and answers (as
+	// TEAMX_NOTIFY=0 does); unset means on.
+	Notify *bool `json:"notify,omitempty"`
+}
+
+// NotifyOn reports whether desktop notifications are on: TEAMX_NOTIFY=0/off/false/no or
+// "notify": false in the config turn them off.
+func NotifyOn() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("TEAMX_NOTIFY"))) {
+	case "0", "off", "false", "no":
+		return false
+	case "1", "on", "true", "yes":
+		return true
+	}
+	n := LoadConfig().Notify
+	return n == nil || *n
 }
 
 // ConfigPath is TEAMX_CONFIG, else $XDG_CONFIG_HOME/teamx/config.json, else
@@ -89,9 +109,35 @@ func SaveConfig(c Config) (string, error) {
 			if c.PrivatePaths == nil {
 				c.PrivatePaths = prev.PrivatePaths
 			}
+			c.Quiet = c.Quiet || prev.Quiet // SetQuietConfig is the one way to turn it off
+			if c.Notify == nil {
+				c.Notify = prev.Notify
+			}
 		}
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
+	return p, os.WriteFile(p, append(b, '\n'), 0o600)
+}
+
+// SetQuietConfig turns the global quiet mode of the config file on or off, keeping every other
+// key of the file as it is, and returns the file's path.
+func SetQuietConfig(on bool) (string, error) {
+	p := ConfigPath()
+	doc := map[string]any{}
+	if b, err := os.ReadFile(p); err == nil {
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return p, fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	if on {
+		doc["quiet"] = true
+	} else {
+		delete(doc, "quiet")
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return p, err
+	}
+	b, _ := json.MarshalIndent(doc, "", "  ")
 	return p, os.WriteFile(p, append(b, '\n'), 0o600)
 }
 
