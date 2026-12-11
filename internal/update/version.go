@@ -82,10 +82,44 @@ func Compare(a, b string) int {
 		return 1
 	case y.pre == "":
 		return -1
-	case x.pre < y.pre:
-		return -1
 	}
-	return 1
+	return comparePre(x.pre, y.pre)
+}
+
+// comparePre orders pre-release tags as semver does: dot-separated parts left to right,
+// numeric parts as numbers (rc.10 after rc.9) and before alphanumeric ones, and a tag that is a
+// prefix of another before it.
+func comparePre(a, b string) int {
+	xs, ys := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(xs) && i < len(ys); i++ {
+		x, y := xs[i], ys[i]
+		if x == y {
+			continue
+		}
+		nx, errx := strconv.ParseUint(x, 10, 64)
+		ny, erry := strconv.ParseUint(y, 10, 64)
+		switch {
+		case errx == nil && erry == nil:
+			if nx < ny {
+				return -1
+			}
+			return 1
+		case errx == nil:
+			return -1
+		case erry == nil:
+			return 1
+		case x < y:
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case len(xs) < len(ys):
+		return -1
+	case len(xs) > len(ys):
+		return 1
+	}
+	return 0
 }
 
 // Target is the version to update to: the latest release, but never past the server's version

@@ -22,5 +22,7 @@ func (a Adapter) Inspect(string) adapter.Installation {
 			in.MCP = p
 		}
 	}
+	// all of its wiring is user-level
+	in.UserWired = len(in.Hooks) > 0 || in.MCP != ""
 	return in
 }

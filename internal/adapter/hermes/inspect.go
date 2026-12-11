@@ -37,5 +37,7 @@ func (a Adapter) Inspect(string) adapter.Installation {
 	if _, ok := doc.Servers[mcpName]; ok {
 		in.MCP = p
 	}
+	// all of its wiring is user-level
+	in.UserWired = len(in.Hooks) > 0 || in.MCP != ""
 	return in
 }

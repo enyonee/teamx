@@ -39,13 +39,13 @@ type Adapter interface {
 	Inspect(projectDir string) Installation
 }
 
-// InstallOptions configure Install/Uninstall.
 // HooksFormat is the version of what Install writes into agent configurations (hook events,
 // hook commands, the MCP entry). Bump it whenever that changes: `teamx update` re-runs Install
 // for the agents already wired only when the format of the new binary differs from the old
 // one's, and otherwise leaves agent configurations alone.
 const HooksFormat = 1
 
+// InstallOptions configure Install/Uninstall.
 type InstallOptions struct {
 	Scope      string // user | project
 	ProjectDir string // project scope: the project root (default: current directory)

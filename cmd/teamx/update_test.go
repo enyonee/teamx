@@ -311,3 +311,34 @@ func TestRewireOnlyOnFormatChange(t *testing.T) {
 		t.Fatalf("re-wired agents that were not wired:\n%s", out.String())
 	}
 }
+
+// An agent wired only in a project (Claude Code: the teamx MCP server under a project entry of
+// ~/.claude.json, hooks in the project's settings) is not re-wired at user level by an update.
+func TestRewireSkipsProjectOnlyWiring(t *testing.T) {
+	home, bin := doctorEnv(t)
+	t.Setenv("TEAMX_STATE_DIR", filepath.Join(home, "state"))
+	old := update.Executable
+	t.Cleanup(func() { update.Executable = old })
+	update.Executable = func() (string, error) { return bin, nil }
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cj := filepath.Join(home, ".claude.json")
+	doc := `{"projects":{"/some/project":{"mcpServers":{"teamx":{"command":"teamx","args":["mcp"]}}}}}`
+	if err := os.WriteFile(cj, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := rewireAgents(adapter.HooksFormat-1, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "--agent claude") {
+		t.Fatalf("re-wired claude wired only in a project:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); err == nil {
+		t.Fatal("user settings written for project-only wiring")
+	}
+	if after, _ := os.ReadFile(cj); string(after) != doc {
+		t.Fatalf("~/.claude.json changed:\n%s", after)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -40,7 +41,35 @@ type Source struct {
 }
 
 // NewSource returns the configured release source.
-func NewSource() Source { return Source{Base: ReleasesURL(), HTTP: &http.Client{}} }
+func NewSource() Source {
+	return Source{Base: ReleasesURL(), HTTP: &http.Client{CheckRedirect: CheckRedirect}}
+}
+
+// CheckRedirect follows a redirect only to https, or to plain http on a loopback host (a local
+// mirror or test server): a release redirected to plain http elsewhere could be swapped on the
+// way. It keeps the default limit of 10 redirects.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	switch req.URL.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if loopback(req.URL.Hostname()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("redirect to %s refused: only https (or http on this machine) is followed", req.URL.Redacted())
+}
+
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 // Latest is the tag of the latest release: the last path element of where <base>/latest
 // redirects (the method of install.sh; it needs no GitHub API token and has no API rate limit).

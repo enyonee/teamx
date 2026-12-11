@@ -63,8 +63,13 @@ func TestUpgradeNoticeForOutdatedClients(t *testing.T) {
 			t.Fatalf("%s client: %+v", v, out)
 		}
 	}
-	if out := start("hermes", "v0.3.0", api.SessionStart); !strings.Contains(out.Context, "teamx update") || !strings.Contains(out.Context, "сам команду не выполняй") || out.Notice != "" {
-		t.Fatalf("hermes: %+v", out)
+	// Hermes puts the line into the model's context: no command in it
+	for _, v := range []string{"v0.3.0", ""} {
+		out := start("hermes", v, api.SessionStart)
+		if !strings.Contains(out.Context, "teamx: доступна v0.3.1 — попроси человека обновить клиент (см. README)") ||
+			strings.Contains(out.Context, "teamx update") || strings.Contains(out.Context, "curl") || out.Notice != "" {
+			t.Fatalf("hermes %q: %+v", v, out)
+		}
 	}
 	if out := start("claude", "", api.Prompt); strings.Contains(out.Notice+out.Context, "доступна") {
 		t.Fatalf("a prompt carries the line: %+v", out)

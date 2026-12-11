@@ -30,6 +30,8 @@ func TestCompareAndTarget(t *testing.T) {
 	}{
 		{"v0.3.0", "v0.3.1", -1}, {"v0.3.10", "v0.3.9", 1}, {"v1.0.0", "v1.0.0", 0},
 		{"v1.0.0-rc.1", "v1.0.0", -1}, {"dev", "v0.1.0", -1}, {"v0.1.0", "dev", 1},
+		{"v1.0.0-rc.10", "v1.0.0-rc.9", 1}, {"v1.0.0-rc.9", "v1.0.0-rc.10", -1}, {"v1.0.0-rc.2", "v1.0.0-rc.2", 0},
+		{"v1.0.0-rc.1", "v1.0.0-rc.1.1", -1}, {"v1.0.0-1", "v1.0.0-alpha", -1}, {"v1.0.0-beta", "v1.0.0-alpha", 1},
 	} {
 		if got := update.Compare(c.a, c.b); got != c.want {
 			t.Errorf("Compare(%s, %s) = %d, want %d", c.a, c.b, got, c.want)
@@ -330,4 +332,38 @@ func TestLock(t *testing.T) {
 		r2()
 	}
 	release()
+}
+
+// The release source follows redirects to https and to plain http on a loopback host only.
+func TestCheckRedirect(t *testing.T) {
+	for _, c := range []struct {
+		url string
+		ok  bool
+	}{
+		{"https://github.com/enyonee/teamx/releases/tag/v0.3.1", true},
+		{"http://127.0.0.1:8080/releases/tag/v0.3.1", true},
+		{"http://localhost/releases/tag/v0.3.1", true},
+		{"http://[::1]:9/releases/tag/v0.3.1", true},
+		{"http://github.com/enyonee/teamx/releases/tag/v0.3.1", false},
+		{"http://10.0.0.1/releases/tag/v0.3.1", false},
+		{"ftp://example.com/teamx", false},
+	} {
+		req, _ := http.NewRequest("GET", c.url, nil)
+		if err := update.CheckRedirect(req, nil); (err == nil) != c.ok {
+			t.Errorf("%s: err %v, want ok=%v", c.url, err, c.ok)
+		}
+	}
+	req, _ := http.NewRequest("GET", "https://github.com/", nil)
+	if update.CheckRedirect(req, make([]*http.Request, 10)) == nil {
+		t.Error("an 11th redirect was followed")
+	}
+	// end to end: NewSource refuses a plain-http redirect off this machine before connecting
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://teamx.invalid/releases/tag/v9.9.9", http.StatusFound)
+	}))
+	defer srv.Close()
+	t.Setenv("TEAMX_RELEASES_URL", srv.URL+"/releases")
+	if _, err := update.NewSource().Latest(context.Background()); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("plain-http redirect: %v", err)
+	}
 }

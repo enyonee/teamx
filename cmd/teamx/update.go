@@ -215,8 +215,8 @@ func rewireAgents(from int, out io.Writer) error {
 		if err != nil {
 			continue
 		}
-		in := a.Inspect(none)
-		if !in.Used || (len(in.Hooks) == 0 && in.MCP == "") {
+		// only agents wired at user level: a project's wiring stays the project's
+		if !a.Inspect(none).UserWired {
 			continue
 		}
 		changes, err := installAgent(a, adapter.InstallOptions{Scope: "user", Binary: exe})

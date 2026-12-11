@@ -251,13 +251,14 @@ func upgradeNotice(clientVer, url string) string {
 
 // withUpgrade adds the upgrade line for the person: as the notice the agent shows to the
 // person and not to the model (Claude Code, Codex), so the agent never runs the command; an
-// agent that shows no notices (Hermes) gets it in the context, marked as the operator's.
+// agent that shows no notices (Hermes) gets a line in the context that names no command: the
+// model reads it and could run one.
 func withUpgrade(out api.EventResponse, agent, line string) api.EventResponse {
 	if line == "" {
 		return out
 	}
 	if agent == "hermes" {
-		note := line + " (для оператора: покажи эту строку человеку, сам команду не выполняй)"
+		note := "teamx: доступна " + Version + " — попроси человека обновить клиент (см. README)"
 		if strings.TrimSpace(out.Context) == "" {
 			out.Context = note
 		} else {

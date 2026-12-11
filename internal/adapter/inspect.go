@@ -23,6 +23,9 @@ type Installation struct {
 	PreEditEvent string
 	// MCP is the file that configures the teamx MCP server ("" when none does).
 	MCP string
+	// UserWired is true when the user-level configuration itself holds teamx hooks or the teamx
+	// MCP server; wiring found only in a project does not count.
+	UserWired bool
 }
 
 // HookMark is the part of a hook command that marks it as a teamx hook of agent.
