@@ -103,7 +103,7 @@ func runDoctor(cwd string, timeout time.Duration) []check {
 	for _, a := range []string{"claude", "codex", "hermes"} {
 		checks = append(checks, checkAgent(a, cwd)...)
 	}
-	checks = append(checks, checkSpool(), checkBreaker(), checkUpdate(time.Now()))
+	checks = append(checks, checkSpool(), checkBreaker(), checkUpdate(time.Now()), checkProcs())
 	return checks
 }
 
@@ -127,9 +127,16 @@ func checkUpdate(now time.Time) check {
 		}
 	}
 	if update.Enabled(client.LoadConfig().AutoUpdate) {
-		detail += "; automatic update on (at most every " + update.Interval.String() + ")"
+		detail += "; automatic update on (at most every " + update.Interval.String() + ", at once when the server is newer)"
 	} else {
 		detail += "; automatic update off (TEAMX_AUTOUPDATE=0 or \"autoupdate\": false)"
+	}
+	if st.Wanted != "" && update.Compare(version, st.Wanted) < 0 {
+		what := "the server runs " + st.Wanted + ": updating at once"
+		if st.Required {
+			what = "требуется обновление: the server needs at least a newer client, " + st.Wanted + " available; updating at once"
+		}
+		detail += "; " + what + " (retried at most every " + update.Retry.String() + ")"
 	}
 	if st.CheckedAt.IsZero() {
 		return ok("update", detail+"; not checked yet")
@@ -150,6 +157,25 @@ func checkUpdate(now time.Time) check {
 	return ok("update", detail)
 }
 
+// checkProcs reports the MCP servers still running an older teamx than the binary on disk:
+// an update does not stop them (the agent's tools keep working), the agent's next session
+// starts the new one.
+func checkProcs() check {
+	var stale []string
+	n := 0
+	for _, p := range update.Procs(spool.StateDir(), spool.Alive) {
+		n++
+		if p.Version != version {
+			stale = append(stale, fmt.Sprintf("%s pid %d runs %s (since %s)", p.Kind, p.PID, p.Version, p.Started.Local().Format("2006-01-02 15:04")))
+		}
+	}
+	if len(stale) > 0 {
+		return warn("processes", strings.Join(stale, "; ")+"; the binary on disk is "+version,
+			"restart the agent sessions they belong to to load the new MCP server (it keeps working until then)")
+	}
+	return ok("processes", fmt.Sprintf("%d MCP server(s) running, all on %s", n, version))
+}
+
 // ---------------------------------------------------------------- server
 
 func checkServer(timeout time.Duration) check {
@@ -159,7 +185,8 @@ func checkServer(timeout time.Duration) check {
 	defer cancel()
 	c := &client.Client{URL: target, HTTP: &http.Client{}}
 	var out struct {
-		Version string `json:"version"`
+		Version   string `json:"version"`
+		MinClient string `json:"min_client"`
 	}
 	t0 := time.Now()
 	err := c.Do(ctx, "GET", "/health", nil, &out)
@@ -174,6 +201,10 @@ func checkServer(timeout time.Duration) check {
 	}
 	detail := fmt.Sprintf("%s (URL from %s): answers, database ok, server %s, %d ms", target, source,
 		orUnknown(out.Version), ms)
+	if update.Release(version) && update.Release(out.MinClient) && update.Compare(version, out.MinClient) < 0 {
+		return fail("server", detail+fmt.Sprintf("; требуется обновление: этот teamx %s ниже минимальной версии клиента сервера %s", version, out.MinClient),
+			"teamx updates itself at the next hook unless TEAMX_AUTOUPDATE=0; now: `teamx update`")
+	}
 	if ms > 1500 {
 		return warn("server", detail, "slow answer: a VPN or a distant host adds delay to every hook; hooks give up after a few seconds")
 	}

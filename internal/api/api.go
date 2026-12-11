@@ -114,6 +114,18 @@ type EventResponse struct {
 	Ignored bool   `json:"ignored,omitempty"`
 	// Duplicate is true when EventID was seen before and the original response is replayed.
 	Duplicate bool `json:"duplicate,omitempty"`
+	// ClientUpdate tells a client older than the server (from its X-Teamx-Version) to update
+	// itself now, without waiting for its automatic interval. For the client, never shown to the
+	// person or the model. Set on session starts and prompts; nil for an up-to-date client.
+	ClientUpdate *ClientUpdate `json:"client_update,omitempty"`
+}
+
+// ClientUpdate is the server's advice to an outdated client.
+type ClientUpdate struct {
+	// Version is the server's version: the client updates up to it, never past it.
+	Version string `json:"version"`
+	// Required: the client is below the server's minimum client version (TEAMX_MIN_CLIENT).
+	Required bool `json:"required,omitempty"`
 }
 
 // AskRequest asks a teammate.

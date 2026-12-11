@@ -13,6 +13,11 @@ import (
 // Interval is how often the SessionStart hook starts the automatic check.
 const Interval = 6 * time.Hour
 
+// Retry is how soon after a check the server asked for (the client is older than the server)
+// another such check may start: an update that failed is retried at most this often, while
+// one that succeeded makes the next hook run the new version, which the server asks nothing.
+const Retry = 10 * time.Minute
+
 // lockLife is how long an update may hold the lock before another one takes it over.
 const lockLife = 15 * time.Minute
 
@@ -20,6 +25,12 @@ const lockLife = 15 * time.Minute
 type State struct {
 	// CheckedAt is when the last check started (the hook sets it before it starts one).
 	CheckedAt time.Time `json:"checked_at"`
+	// NowAt is when the hook last started a check because the server asked for it.
+	NowAt time.Time `json:"now_at,omitzero"`
+	// Wanted is the version the server last asked for ("" when none); Required that the server
+	// named this client below its minimum version.
+	Wanted   string `json:"wanted,omitempty"`
+	Required bool   `json:"required,omitempty"`
 	// FinishedAt is when the last check or update ended.
 	FinishedAt time.Time `json:"finished_at,omitzero"`
 	Current    string    `json:"current,omitempty"`
@@ -60,14 +71,32 @@ func Save(dir string, s State) error {
 }
 
 // Claim decides whether a session start should start the automatic check now: the last one
-// started at least Interval ago (or the clock went back). It records the start, so the other
+// started at least Interval ago, Retry ago when it failed (or the clock went back). It records the start, so the other
 // hooks of the next Interval do not start another.
 func Claim(dir string, now time.Time) bool {
 	s := Load(dir)
-	if !s.CheckedAt.IsZero() && now.Sub(s.CheckedAt) < Interval && s.CheckedAt.Before(now.Add(time.Hour)) {
+	wait := Interval
+	if s.Error != "" {
+		wait = Retry // the last check or update failed (a dropped download): retry sooner
+	}
+	if !s.CheckedAt.IsZero() && now.Sub(s.CheckedAt) < wait && s.CheckedAt.Before(now.Add(time.Hour)) {
 		return false
 	}
 	s.CheckedAt = now
+	return Save(dir, s) == nil
+}
+
+// ClaimNow decides whether a hook whose server asked for version wanted should start the
+// check now, past Interval: at most once per Retry (or when the clock went back). It records the
+// start and the server's request (doctor shows it).
+func ClaimNow(dir string, now time.Time, wanted string, required bool) bool {
+	s := Load(dir)
+	s.Wanted, s.Required = wanted, required
+	if !s.NowAt.IsZero() && now.Sub(s.NowAt) < Retry && s.NowAt.Before(now.Add(time.Hour)) {
+		_ = Save(dir, s)
+		return false
+	}
+	s.NowAt, s.CheckedAt = now, now
 	return Save(dir, s) == nil
 }
 

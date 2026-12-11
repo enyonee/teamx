@@ -20,6 +20,7 @@ import (
 	"github.com/enyonee/teamx/internal/ident"
 	"github.com/enyonee/teamx/internal/redact"
 	"github.com/enyonee/teamx/internal/spool"
+	"github.com/enyonee/teamx/internal/update"
 )
 
 // cli is what the people-facing commands share: the server, the working directory the
@@ -298,7 +299,8 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 		o := followOpts{interval: *interval, once: *once, session: sid, stateDir: spool.StateDir(),
 			// the user's notifier (no session of its own) honours the quiet mode of the session
 			// an item wakes
-			notify: func(evSession string) bool { return client.NotifyOn() && !hook.Quiet(sid) && !hook.Quiet(evSession) }}
+			notify:   func(evSession string) bool { return client.NotifyOn() && !hook.Quiet(sid) && !hook.Quiet(evSession) },
+			replaced: update.Running().Replaced}
 		if *once || *notifier {
 			// an agent's follower: quiet mode stops it (a person's own --follow keeps running)
 			o.quiet = func() bool { return hook.Quiet(sid) }

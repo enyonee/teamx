@@ -231,6 +231,12 @@ func serve(args []string) error {
 		}
 	}()
 	server.Version = version
+	if m := strings.TrimSpace(os.Getenv("TEAMX_MIN_CLIENT")); m != "" {
+		if !update.Release(m) {
+			return fmt.Errorf("TEAMX_MIN_CLIENT=%q is not a release version (vMAJOR.MINOR.PATCH)", m)
+		}
+		server.MinClient = m
+	}
 	srv := &http.Server{Addr: *addr, Handler: server.Handler(svc, pool.Ping, log),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
 	errc := make(chan error, 1)
@@ -292,6 +298,9 @@ func mcpCmd(args []string) error {
 	_ = fs.Parse(args)
 	cwd, _ := os.Getwd()
 	mcp.Version = version
+	// recorded for `teamx doctor`: after an update this process keeps running the old version
+	// until the agent's session restarts it (its tools are not cut off mid-work)
+	defer update.Register(spool.StateDir(), "mcp", version)()
 	s := &mcp.Server{Client: client.New(), Cwd: cwd, Agent: *agent}
 	return s.Serve(os.Stdin, os.Stdout)
 }

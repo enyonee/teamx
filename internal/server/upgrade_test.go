@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -77,5 +78,79 @@ func TestUpgradeNoticeForOutdatedClients(t *testing.T) {
 	server.Version = "dev"
 	if out := start("claude", "", api.SessionStart); strings.Contains(out.Notice+out.Context, "доступна") {
 		t.Fatalf("dev server: %+v", out)
+	}
+}
+
+// Session starts and prompts of a client older than the server carry client_update (for the
+// client, not a text): with required when the client is below TEAMX_MIN_CLIENT; /health names
+// the minimum. Up-to-date, unversioned and dev clients get none.
+func TestClientUpdateAdvice(t *testing.T) {
+	oldV, oldMin := server.Version, server.MinClient
+	t.Cleanup(func() { server.Version, server.MinClient = oldV, oldMin })
+	server.Version, server.MinClient = "v0.3.4", ""
+	svc := core.New(testpg.Pool(t), core.Config{})
+	srv := httptest.NewServer(server.Handler(svc, func(context.Context) error { return nil }, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+	n := 0
+	send := func(ver, typ string) *api.ClientUpdate {
+		t.Helper()
+		n++
+		ev := api.Event{Type: typ, EventID: fmt.Sprintf("cu%d", n), SessionID: "cs", Repo: "r", Text: "p",
+			Actor: api.Actor{Name: "Alice", Email: "alice@example.com", Host: "h", Agent: "claude"}}
+		b, _ := json.Marshal(ev)
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/events", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		if ver != "" {
+			req.Header.Set("X-Teamx-Version", ver)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out api.EventResponse
+		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&out) != nil {
+			t.Fatalf("HTTP %d", resp.StatusCode)
+		}
+		if out.ClientUpdate != nil && strings.Contains(out.Context, out.ClientUpdate.Version) {
+			t.Fatalf("the advice leaked into the model's context: %+v", out)
+		}
+		return out.ClientUpdate
+	}
+	for _, typ := range []string{api.SessionStart, api.Prompt} {
+		if cu := send("v0.3.3", typ); cu == nil || cu.Version != "v0.3.4" || cu.Required {
+			t.Fatalf("%s of a v0.3.3 client: %+v", typ, cu)
+		}
+	}
+	if cu := send("v0.3.3", api.TurnEnd); cu != nil {
+		t.Fatalf("a turn end carries the advice: %+v", cu)
+	}
+	for _, v := range []string{"v0.3.4", "v0.4.0", "dev", ""} {
+		if cu := send(v, api.Prompt); cu != nil {
+			t.Fatalf("%q client: %+v", v, cu)
+		}
+	}
+	server.MinClient = "v0.3.3"
+	if cu := send("v0.3.2", api.Prompt); cu == nil || !cu.Required {
+		t.Fatalf("a client below the minimum: %+v", cu)
+	}
+	if cu := send("v0.3.3", api.Prompt); cu == nil || cu.Required {
+		t.Fatalf("a client at the minimum: %+v", cu)
+	}
+	resp, err := http.Get(srv.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h struct {
+		MinClient string `json:"min_client"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&h)
+	resp.Body.Close()
+	if h.MinClient != "v0.3.3" {
+		t.Fatalf("/health min_client %q", h.MinClient)
+	}
+	server.Version = "dev"
+	if cu := send("v0.3.2", api.Prompt); cu != nil {
+		t.Fatalf("dev server: %+v", cu)
 	}
 }

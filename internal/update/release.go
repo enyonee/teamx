@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 )
 
 // Repo is the GitHub repository whose releases teamx installs (as install.sh does).
@@ -38,6 +39,30 @@ func ReleasesURL() string {
 type Source struct {
 	Base string
 	HTTP *http.Client
+	// Idle gives up a request that receives no byte for this long (0: IdleTimeout). A slow but
+	// moving download is never cut off by it; only the caller's context bounds the whole.
+	Idle time.Duration
+}
+
+// IdleTimeout is how long a release request may go without receiving a byte.
+const IdleTimeout = 30 * time.Second
+
+// ErrIdle marks a request given up because no byte arrived for Source.Idle.
+var ErrIdle = errors.New("no data received")
+
+// idleReader resets the idle timer with every read that brings bytes.
+type idleReader struct {
+	r io.Reader
+	t *time.Timer
+	d time.Duration
+}
+
+func (ir idleReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 {
+		ir.t.Reset(ir.d)
+	}
+	return n, err
 }
 
 // NewSource returns the configured release source.
@@ -74,6 +99,12 @@ func loopback(host string) bool {
 // Latest is the tag of the latest release: the last path element of where <base>/latest
 // redirects (the method of install.sh; it needs no GitHub API token and has no API rate limit).
 func (s Source) Latest(ctx context.Context) (string, error) {
+	idle := s.Idle
+	if idle <= 0 {
+		idle = IdleTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, idle) // a redirect and a page: small
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", s.Base+"/latest", nil)
 	if err != nil {
 		return "", err
@@ -111,21 +142,36 @@ func BinaryName(goos string) string {
 }
 
 func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+	idle := s.Idle
+	if idle <= 0 {
+		idle = IdleTimeout
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(idle, func() { cancel(fmt.Errorf("%w for %s", ErrIdle, idle)) })
+	defer timer.Stop()
+	fail := func(err error) error {
+		if c := context.Cause(ctx); errors.Is(c, ErrIdle) {
+			err = c
+		}
+		return fmt.Errorf("download %s: %w", url, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", url, err)
+		return nil, fail(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	timer.Reset(idle)
+	b, err := io.ReadAll(io.LimitReader(idleReader{resp.Body, timer, idle}, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", url, err)
+		return nil, fail(err)
 	}
 	if int64(len(b)) > limit {
 		return nil, fmt.Errorf("download %s: larger than %d bytes", url, limit)

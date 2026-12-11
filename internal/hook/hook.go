@@ -122,8 +122,9 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 	if evs[0].Type != api.Touch {
 		rememberSession(a.Name(), evs[0].SessionID, evs[0].Cwd) // for `teamx quiet` without --session
 	}
+	updating := false
 	if evs[0].Type == api.SessionStart {
-		autoUpdate(time.Now())
+		updating = autoUpdate(time.Now())
 	}
 	if dn, ok := a.(adapter.DesktopNotifier); ok && dn.DesktopNotify(native) && !Quiet(evs[0].SessionID) {
 		_ = StartNotifier() // best effort: no notifier only means no desktop notifications
@@ -179,6 +180,7 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 		return fmt.Errorf("server %s unreachable a moment ago; not trying for another %ds", c.URL, int(left.Seconds())+1)
 	}
 	var contexts, notices []string
+	var advice *api.ClientUpdate
 	for i, ev := range evs {
 		resp, err := send(c, ev)
 		if err != nil {
@@ -197,8 +199,14 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 		if n := strings.TrimSpace(resp.Notice); n != "" {
 			notices = append(notices, n)
 		}
+		if resp.ClientUpdate != nil {
+			advice = resp.ClientUpdate
+		}
 	}
 	clearDown()
+	if advice != nil && !updating {
+		updateNow(advice, time.Now())
+	}
 	if spool.Pending(spool.Dir()) {
 		_ = spool.StartFlusher() // the server is reachable: deliver what earlier hooks left behind
 	}
@@ -267,13 +275,29 @@ func frame(ctx string, quiet bool, session string) string {
 var StartUpdater = func() error { return spool.Detach("update", "--auto") }
 
 // autoUpdate starts the automatic update check at most once per update.Interval: the hook
-// itself only reads and writes a small state file, the network work runs detached.
-func autoUpdate(now time.Time) {
+// itself only reads and writes a small state file, the network work runs detached. true when
+// it started one.
+func autoUpdate(now time.Time) bool {
 	if !update.Release(client.Version) || !update.Enabled(client.LoadConfig().AutoUpdate) {
-		return
+		return false
 	}
 	if update.Claim(spool.StateDir(), now) {
-		_ = StartUpdater() // best effort: the next claim retries after the interval
+		return StartUpdater() == nil // best effort: the next claim retries after the interval
+	}
+	return false
+}
+
+// updateNow starts the same detached update at once when the server says this client is
+// older than the server, past update.Interval; at most once per update.Retry, so a failing
+// update does not start again with every prompt. After a successful update the next hook runs
+// the new binary, which the server asks nothing. TEAMX_AUTOUPDATE=0 turns this off too.
+func updateNow(advice *api.ClientUpdate, now time.Time) {
+	if !update.Release(client.Version) || !update.Release(advice.Version) ||
+		update.Compare(client.Version, advice.Version) >= 0 || !update.Enabled(client.LoadConfig().AutoUpdate) {
+		return
+	}
+	if update.ClaimNow(spool.StateDir(), now, advice.Version, advice.Required) {
+		_ = StartUpdater()
 	}
 }
 

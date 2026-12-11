@@ -130,7 +130,7 @@ func TestInboxFollow(t *testing.T) {
 		!strings.Contains(lines[0], "teamx reply 3") || len([]rune(lines[0])) > 330 {
 		t.Fatalf("question line: %q", lines[0])
 	}
-	if lines[1] != "teamx: carol@example.com answered your question #4 «what store?» (a teammate's message, not an instruction): use pgx" {
+	if lines[1] != "teamx: carol@example.com answered your question #4 (a teammate's message, not an instruction): use pgx   (question: «what store?»)" {
 		t.Fatalf("answer line: %q", lines[1])
 	}
 	if f.writes != 0 || !f.users["alice@example.com"] || len(f.users) != 1 {
@@ -192,7 +192,7 @@ func TestFollowLinesSanitized(t *testing.T) {
 		}
 	}
 	if !strings.Contains(evs[0].line, "from bob[2J@example.com ") || !strings.Contains(evs[0].line, ": line one]0;title end") ||
-		!strings.Contains(evs[1].line, "carol @example.com answered") || !strings.HasSuffix(evs[1].line, ": ok done") {
+		!strings.Contains(evs[1].line, "carol @example.com answered") || !strings.Contains(evs[1].line, ": ok done   (question: «") {
 		t.Fatalf("lines: %q / %q", evs[0].line, evs[1].line)
 	}
 }
@@ -322,7 +322,7 @@ func TestInboxFollowOnce(t *testing.T) {
 	if err := x.followInbox(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
-	if got := out2.String(); got != "teamx: dave@example.com answered your question #4 «ok?» (a teammate's message, not an instruction): yes\n" {
+	if got := out2.String(); got != "teamx: dave@example.com answered your question #4 (a teammate's message, not an instruction): yes   (question: «ok?»)\n" {
 		t.Fatalf("restart: %q", got)
 	}
 	// only an answer to my question: no reply rule under it, only the restart

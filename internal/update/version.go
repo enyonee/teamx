@@ -144,3 +144,21 @@ func Target(current, latest, server string, requireServer bool) string {
 	}
 	return t
 }
+
+// ForceTarget is the version `teamx update --force` installs: the latest release, never past
+// the server's version (an unknown server version leaves the latest release), even when it is
+// the current version. "" when that would go back from the current version or a version is
+// not a release.
+func ForceTarget(current, latest, server string) string {
+	if !Release(current) || !Release(latest) {
+		return ""
+	}
+	t := latest
+	if Release(server) && Compare(server, t) < 0 {
+		t = server
+	}
+	if Compare(t, current) < 0 {
+		return ""
+	}
+	return t
+}

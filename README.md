@@ -137,7 +137,12 @@ From v0.3.1 the client updates itself; the install command is needed once.
   `teamx.exe` is renamed to `teamx.exe.old-<time>` first and removed on a later run. When the
   new release writes hooks differently (`adapter.HooksFormat`), it re-runs `install` for the
   agents already wired, with a backup of each changed file; otherwise agent configs are not
-  touched. `teamx update --check` only reports the versions.
+  touched. A download gives up when no data arrives for 30 seconds, not after a fixed time,
+  so a slow connection still finishes; a whole run stops after 10 minutes (`--timeout`), and
+  the next session start retries a failed automatic update after 10 minutes, not 6 hours.
+  `teamx update --check` only reports the versions. `teamx update --force`
+  reinstalls the latest release (never past the server's version) even when it is the version
+  already installed: it repairs a broken installation and never goes back to an older release.
 - Automatically: a session start (the SessionStart hook) starts a detached `teamx update
   --auto` at most every 6 hours and does not wait for it, so hooks are not slower. It reads
   the server's version from `GET /health` and the latest release, updates only up to the
@@ -145,6 +150,26 @@ From v0.3.1 the client updates itself; the install command is needed once.
   `update.log` in the state directory. Turn it off with `TEAMX_AUTOUPDATE=0` or
   `"autoupdate": false` in the client config. `teamx doctor` shows the version, the last check
   and the last error.
+- At once when the server is newer: the server answers every session start and prompt of a
+  client older than itself (by `X-Teamx-Version`) with a field for the client, not a text for
+  the model or the person (`"client_update": {"version": "vX"}`). The hook then starts the same
+  detached `teamx update --auto` at once, past the 6-hour interval (the hook does not wait
+  for it). A failed update is retried at most every 10 minutes; after a successful one the next
+  hook already runs the new binary, which the server asks nothing. `TEAMX_AUTOUPDATE=0` turns
+  this off too. A server older than v0.3.4 sends no such field: its clients keep the 6-hour
+  check.
+- `TEAMX_MIN_CLIENT=vX.Y.Z` on the server (optional) is the lowest client version it accepts
+  without an update: a client below it is updated the same way, at once, its field says
+  `"required": true` and `teamx doctor` fails the server check with «требуется обновление».
+  `GET /health` names it as `min_client`. Without the variable the rule above alone applies.
+- What restarts after an update. Hooks need nothing: every hook is a new process of the binary
+  on disk. Long-running processes keep the code they started with, so each handles the update
+  itself: `teamx inbox --follow` (an agent's follower and the desktop notifier) notices that
+  another file now stands at its binary's path, prints `teamx: teamx обновлён — перезапусти
+  слежение` and exits with code 0, and the agent starts it again by its rule (the notifier is
+  started again by the next hook). The MCP server keeps running the old version until the
+  agent's session restarts it, so the agent's tools are never cut off mid-work; `teamx doctor`
+  lists such MCP servers (`processes`) with their version.
 - A binary outside your home directory (a package manager, `/usr/bin`) or in a directory you
   cannot write is never replaced; `teamx doctor` says so and how to update it.
 - The client sends its version (`X-Teamx-Version`) with every request. When a session starts
@@ -152,8 +177,7 @@ From v0.3.1 the client updates itself; the install command is needed once.
   Code and Codex as a message to the person, not to the model; Hermes shows no such messages,
   so there it goes into the context marked for the operator): `teamx: доступна vX — обнови:
   teamx update`. Clients before v0.3.1 send no version and have no `update`: they get the
-  install command with the server's URL instead. Restart running agents after an update to
-  load the new MCP server.
+  install command with the server's URL instead.
 
 ### Windows
 
@@ -259,6 +283,7 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_QUIET=1` | quiet mode for every session (as `"quiet": true` in the config; see Quiet mode) |
 | `TEAMX_NOTIFY=0` | no desktop notifications of new questions and answers (as `"notify": false` in the config) |
 | `TEAMX_PUSH=0` | `inbox --follow` and `watch` poll instead of holding the server's WebSocket (`GET /v1/ws`) |
+| `TEAMX_MIN_CLIENT` | server: lowest client version taken without an update (e.g. `v0.3.4`); older clients update at once and `teamx doctor` reports «требуется обновление» |
 | `TEAMX_WS_MAX_CONNS` | server: WebSocket connections per process (default 2000) |
 | `TEAMX_STATE_DIR` | small client state: follow state, quiet and private sessions, warned files, notification marks (default `~/.local/state/teamx/state`, on Windows `%LOCALAPPDATA%\teamx\state`) |
 | `TEAMX_SPOOL` | local outbox of deferred hook events (default `~/.local/state/teamx/spool`, on Windows `%LOCALAPPDATA%\teamx\spool`) |

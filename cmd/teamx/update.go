@@ -30,15 +30,22 @@ var rewireNew = func(exe string, from int, out io.Writer) error {
 	return cmd.Run()
 }
 
-// updateCmd runs `teamx update [--check]`, the detached automatic `update --auto` the
+// updateCmd runs `teamx update [--check|--force]`, the detached automatic `update --auto` the
 // SessionStart hook starts, and the new binary's `update --rewire-from N`.
 func updateCmd(args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("update", stderr)
 	check := fs.Bool("check", false, "only report the versions and whether an update is available")
+	force := fs.Bool("force", false, "reinstall the latest release (never past the server's version) even when it is this version: repairs a broken installation")
 	auto := fs.Bool("auto", false, "the automatic update the SessionStart hook starts (logs to the state directory)")
 	from := fs.Int("rewire-from", -1, "internal: re-run install for wired agents when the hook format differs from this")
-	timeout := fs.Duration("timeout", 2*time.Minute, "give up after this long")
+	// a download that stops receiving bytes gives up after update.IdleTimeout; this bounds the
+	// whole run, so a slow connection still finishes
+	timeout := fs.Duration("timeout", 10*time.Minute, "give up after this long in all (a download without data for "+update.IdleTimeout.String()+" gives up sooner)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *force && (*check || *auto) {
+		fmt.Fprintln(stderr, "teamx update: --force goes with neither --check nor --auto")
 		return 2
 	}
 	if *from >= 0 {
@@ -62,7 +69,7 @@ func updateCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		defer release()
 	}
-	if err := runUpdate(ctx, stdout, false, *check); err != nil {
+	if err := runUpdate(ctx, stdout, false, *check, *force); err != nil {
 		fmt.Fprintln(stderr, "teamx update:", err)
 		return 1
 	}
@@ -87,7 +94,7 @@ func autoUpdateRun(ctx context.Context) {
 	}
 	defer logf.Close()
 	fmt.Fprintf(logf, "--- %s automatic update check, teamx %s\n", time.Now().Format(time.RFC3339), version)
-	if err := runUpdate(ctx, logf, true, false); err != nil {
+	if err := runUpdate(ctx, logf, true, false, false); err != nil {
 		fmt.Fprintln(logf, "error:", err)
 	}
 }
@@ -108,8 +115,9 @@ func serverVersion(ctx context.Context) (string, error) {
 
 // runUpdate checks the versions and, unless check, replaces the binary with the target release
 // and re-wires the agents when the hook format changed. auto needs the server's version (never
-// past it); a manual update without a reachable server takes the latest release.
-func runUpdate(ctx context.Context, out io.Writer, auto, check bool) error {
+// past it); a manual update without a reachable server takes the latest release. force
+// reinstalls the target even when it is the current version.
+func runUpdate(ctx context.Context, out io.Writer, auto, check, force bool) error {
 	dir := spool.StateDir()
 	st := update.Load(dir)
 	now := time.Now()
@@ -151,6 +159,12 @@ func runUpdate(ctx context.Context, out io.Writer, auto, check bool) error {
 	}
 	fmt.Fprintf(out, "teamx %s at %s; latest release %s; server %s\n", version, exe, latest, server)
 	target := update.Target(version, latest, sv, auto)
+	if force {
+		target = update.ForceTarget(version, latest, sv)
+		if target == "" {
+			return finish("", fmt.Errorf("--force does not go back: %s is newer than the release to install (latest %s, server %s)", version, latest, server))
+		}
+	}
 	if target == "" {
 		switch {
 		case update.Compare(version, latest) >= 0:
@@ -179,6 +193,9 @@ func runUpdate(ctx context.Context, out io.Writer, auto, check bool) error {
 		return finish("", err)
 	}
 	result := fmt.Sprintf("updated %s -> %s", version, target)
+	if target == version {
+		result = "reinstalled " + target
+	}
 	if err := rewireNew(exe, adapter.HooksFormat, out); err != nil {
 		return finish(result, fmt.Errorf("updated, but re-wiring the agents failed (%w): run `teamx install --agent <agent>`", err))
 	}

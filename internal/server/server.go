@@ -22,6 +22,11 @@ import (
 // Version is the server build version reported by GET /health; main sets it.
 var Version = "dev"
 
+// MinClient is the lowest client version the server takes without asking for an update
+// (TEAMX_MIN_CLIENT; "" for none): a client below it is told the update is required and
+// `teamx doctor` reports it. main sets it.
+var MinClient = ""
+
 const (
 	maxBody = 2 << 20
 	// requestTimeout bounds every request's database work; the hook client gives up sooner.
@@ -53,12 +58,19 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 			writeJSON(w, http.StatusServiceUnavailable, api.ErrorResponse{Error: "database unavailable"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
+		h := map[string]any{"ok": true, "version": Version}
+		if update.Release(MinClient) {
+			h["min_client"] = MinClient
+		}
+		writeJSON(w, http.StatusOK, h)
 	})
 	mux.HandleFunc("POST /v1/events", post(log, func(ctx context.Context, ev api.Event) (api.EventResponse, error) {
 		out, err := svc.HandleEvent(ctx, ev)
 		if err == nil && ev.Type == api.SessionStart {
 			out = withUpgrade(out, ev.Actor.Agent, upgradeNotice(clientVersion(ctx), publicURL(ctx)))
+		}
+		if err == nil && (ev.Type == api.SessionStart || ev.Type == api.Prompt) {
+			out.ClientUpdate = clientUpdate(clientVersion(ctx))
 		}
 		return out, err
 	}))
@@ -247,6 +259,17 @@ func upgradeNotice(clientVer, url string) string {
 		return "teamx: доступна " + Version + " — обнови: teamx update"
 	}
 	return ""
+}
+
+// clientUpdate is the advice to a client of version clientVer: update now to the server's
+// version when the client is older (required when it is below MinClient). nil for an
+// up-to-date client, a client that sends no version or a development build on either side.
+func clientUpdate(clientVer string) *api.ClientUpdate {
+	if !update.Release(Version) || !update.Release(clientVer) || update.Compare(clientVer, Version) >= 0 {
+		return nil
+	}
+	return &api.ClientUpdate{Version: Version,
+		Required: update.Release(MinClient) && update.Compare(clientVer, MinClient) < 0}
 }
 
 // withUpgrade adds the upgrade line for the person: as the notice the agent shows to the

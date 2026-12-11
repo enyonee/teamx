@@ -84,8 +84,10 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 			ts = *it.AnsweredAt
 		}
 		evs = append(evs, followEvent{key: fmt.Sprintf("a%d", it.ID), id: it.ID, ts: ts, session: it.FromSession,
-			line: fmt.Sprintf("%s %s answered your question #%d «%s» %s: %s",
-				followPrefix, followText(it.To, 120), it.ID, followText(it.Question, 100), followData, followText(*it.Answer, followClip)),
+			// the answer right after the colon, the question last: a display that shows only the
+			// start of a long line still shows the answer
+			line: fmt.Sprintf("%s %s answered your question #%d %s: %s   (question: «%s»)",
+				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip), followText(it.Question, 80)),
 			title: "teamx: ответ от " + followText(it.To, 60),
 			text:  followText(*it.Answer, notifyTextRunes)})
 	}
@@ -108,7 +110,12 @@ type followOpts struct {
 	notify    func(session string) bool // show an item that wakes session as a desktop notification now? (nil: never); shown once per user
 	pidFile   string                    // --notifier: the file that names the one running notifier ("" = none)
 	quiet     func() bool               // --once, --notifier: quiet mode on (nil: never); the follower then stops
+	replaced  func() bool               // an update replaced the teamx binary (nil: never); the follower then stops
 }
+
+// followUpdatedLine is what the follower says when an update replaced its binary: it stops, so
+// the agent starts it again (by its rule after an exit) with the new version.
+const followUpdatedLine = followPrefix + " teamx обновлён — перезапусти слежение (start this command again the same way)"
 
 // followQuietLine is what an agent's follow command says when quiet mode stops it.
 const followQuietLine = followPrefix + " quiet mode is on: inbox follow stops and is not to be started again until " +
@@ -185,11 +192,14 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		}
 	}
 	var downSince, warned time.Time
-	// stopNow: quiet mode came on, or a newer notifier took over
+	// stopNow: quiet mode came on, a newer notifier took over, or an update replaced the binary
 	stopNow := func() bool {
 		switch {
 		case quiet():
 			fmt.Fprintln(x.errw, followQuietLine)
+			return true
+		case o.replaced != nil && o.replaced():
+			fmt.Fprintln(x.out, followUpdatedLine)
 			return true
 		case o.pidFile != "" && !ownsNotifier(o.pidFile):
 			return true

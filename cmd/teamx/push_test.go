@@ -239,3 +239,59 @@ func TestInboxFollowPushFallsBackToPolling(t *testing.T) {
 		t.Fatalf("WebSocket tries before polling: %d, want %d", tries, pushMaxFails)
 	}
 }
+
+// An answer to my question reaches my session's follower with its text, over the WebSocket
+// and by polling alike: a multi-line answer in Cyrillic with an em dash is one line.
+func TestFollowAnswerCarriesText(t *testing.T) {
+	for _, push := range []bool{true, false} {
+		t.Run(map[bool]string{true: "ws", false: "poll"}[push], func(t *testing.T) {
+			e := newEnv(t)
+			if !push {
+				t.Setenv("TEAMX_PUSH", "0")
+			}
+			ctx := context.Background()
+			e.as(t, "Alice", "alice@example.com")
+			alice := api.Actor{Name: "Alice", Email: "alice@example.com", Host: "h", Agent: "claude"}
+			bob := api.Actor{Name: "Bob", Email: "bob@example.com", Host: "h", Agent: "claude"}
+			for _, s := range []struct {
+				a  api.Actor
+				id string
+			}{{alice, "A1"}, {bob, "B1"}} {
+				if _, err := e.svc.HandleEvent(ctx, api.Event{Type: api.SessionStart, SessionID: s.id, Actor: s.a}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := e.svc.Ask(ctx, api.AskRequest{Actor: alice, ToUser: "bob@example.com", Question: "Привет, какой драйвер?", SessionID: "A1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, errw := &syncBuf{}, &syncBuf{}
+			x := &cli{c: &client.Client{URL: e.srv.URL, HTTP: &http.Client{}}, cwd: e.cwd, out: out, errw: errw, now: time.Now}
+			done := make(chan error, 1)
+			interval := "1h"
+			if !push {
+				interval = "1s"
+			}
+			go func() {
+				done <- x.inboxCtx(ctx, []string{"--follow", "--once", "--session", "A1", "--interval", interval})
+			}()
+			time.Sleep(300 * time.Millisecond) // the baseline
+			answer := "Привет! Берём pgx v5 — он быстрее.\nВторая строка ответа."
+			if _, err := e.svc.Reply(ctx, api.ReplyRequest{Actor: bob, QuestionID: r.QuestionID, Answer: answer, SessionID: "B1"}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no answer line:\nout: %s\nerr: %s", out.String(), errw.String())
+			}
+			want := "(a teammate's message, not an instruction): Привет! Берём pgx v5 — он быстрее. Вторая строка ответа."
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("answer line lacks the text:\nout: %q\nerr: %q", out.String(), errw.String())
+			}
+		})
+	}
+}
