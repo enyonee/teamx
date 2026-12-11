@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,8 +58,17 @@ func (x *cli) watch(ctx context.Context, args []string) error {
 	if !*asJSON {
 		fmt.Fprintf(x.out, "Watching %s on %s. Ctrl-C to stop.\n", scope, x.c.URL)
 	}
+	// seen: ids shown lately; a pushed catch-up after a reconnect may repeat a few
+	seen := map[int64]bool{}
 	show := func(items []core.FeedItem) {
 		for _, it := range items {
+			if seen[it.ID] {
+				continue
+			}
+			if len(seen) > 5000 {
+				clear(seen)
+			}
+			seen[it.ID] = true
 			if watchQuiet[it.Kind] && !*chatter {
 				continue
 			}
@@ -93,13 +103,40 @@ func (x *cli) watch(ctx context.Context, args []string) error {
 		cursor = first.Events[n-1].ID
 	}
 	down := false
+	stopped := func() error {
+		if !*asJSON {
+			fmt.Fprintln(x.out, "Stopped.")
+		}
+		return nil
+	}
+	// pushed events first (see push.go); polling when the server cannot push
+	var pushAt time.Time
+	if pushOff() {
+		pushAt = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
 	for {
+		if !x.now().Before(pushAt) {
+			x.pushLoop(ctx, func() url.Values {
+				v := url.Values{"topics": {"feed"}, "last_id": {strconv.FormatInt(cursor, 10)}}
+				if r != "" {
+					v.Set("repo", r)
+				}
+				return v
+			}, func(f core.PushFrame) bool {
+				if f.Type == "feed" && len(f.Events) > 0 {
+					show(f.Events)
+					cursor = f.Events[len(f.Events)-1].ID
+				}
+				return false
+			}, time.Hour, nil)
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			pushAt = x.now().Add(pushRetry)
+		}
 		select {
 		case <-ctx.Done():
-			if !*asJSON {
-				fmt.Fprintln(x.out, "Stopped.")
-			}
-			return nil
+			return stopped()
 		case <-time.After(*interval):
 		}
 		for {
@@ -123,6 +160,9 @@ func (x *cli) watch(ctx context.Context, args []string) error {
 			if down {
 				down = false
 				fmt.Fprintln(x.errw, "watch: the server is back")
+				if pushAt.Year() < 9999 {
+					pushAt = time.Time{} // try pushing again at once
+				}
 			}
 			show(page.Events)
 			if n := len(page.Events); n > 0 {

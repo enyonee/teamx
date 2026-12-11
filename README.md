@@ -204,6 +204,8 @@ after failing to reach the server they skip it for a minute, so only one hook wa
 | `TEAMX_PRIVATE=1` | private session: reads the team's context, publishes nothing (see Private mode) |
 | `TEAMX_QUIET=1` | quiet mode for every session (as `"quiet": true` in the config; see Quiet mode) |
 | `TEAMX_NOTIFY=0` | no desktop notifications of new questions and answers (as `"notify": false` in the config) |
+| `TEAMX_PUSH=0` | `inbox --follow` and `watch` poll instead of holding the server's WebSocket (`GET /v1/ws`) |
+| `TEAMX_WS_MAX_CONNS` | server: WebSocket connections per process (default 2000) |
 | `TEAMX_STATE_DIR` | small client state: follow state, quiet sessions, warned files, notification marks (default `~/.local/state/teamx/state`, on Windows `%LOCALAPPDATA%\teamx\state`) |
 | `TEAMX_SPOOL` | local outbox of deferred hook events (default `~/.local/state/teamx/spool`, on Windows `%LOCALAPPDATA%\teamx\spool`) |
 | `TEAMX_LOG` | append one JSON line per hook run (agent, event, duration, ok) to this file |
@@ -236,7 +238,7 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
 | `teamx ask <name> <question…> [--repo R] [--task T]` | asks a teammate: an answer from their stored context at once, their live answer later; `--repo`/`--task` name their session to wake |
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
-| `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question |
+| `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question. News is pushed over the server's WebSocket (`GET /v1/ws`, Postgres LISTEN/NOTIFY between server processes) within milliseconds; a dropped connection reconnects within a second and catches up; a server without it, or three failed connects in a row, fall back to polling every `--interval` |
 | `teamx quiet on\|off\|status [--session ID \| --global]` | quiet mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
 | `teamx reply <id> <answer…>` | answers a question; the first answer stands |
 | `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
