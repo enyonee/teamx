@@ -1,8 +1,11 @@
 package core_test
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/core"
@@ -66,146 +69,201 @@ func askQ(t *testing.T, s *core.Service, r api.AskRequest) int64 {
 	return out.QuestionID
 }
 
-// A question wakes one session of the recipient: the one on the same repository and task,
-// else on the same repository, else the most recently active one; or the one the asker named.
-// Without a session the inbox lists everything, as before.
-func TestQuestionWakesOneSession(t *testing.T) {
+// prompt sends a message the person typed in session sid.
+func prompt(t *testing.T, s *core.Service, sid string, a api.Actor) api.EventResponse {
+	t.Helper()
+	return ev(t, s, api.Prompt, sid, a, func(e *api.Event) { e.Text = "x" })
+}
+
+func targetOf(t *testing.T, s *core.Service, user string, id int64) (target, from string) {
+	t.Helper()
+	box := inboxOf(t, s, user, "")
+	for _, x := range append(box["to_me"], box["from_me"]...) {
+		if x.ID == id {
+			return x.TargetSession, x.FromSession
+		}
+	}
+	t.Fatalf("question %d not in %s's inbox", id, user)
+	return "", ""
+}
+
+// A question goes to the session where its recipient last sent a message, whatever the
+// repositories, tasks, heartbeats and inbox followers of the others; a wake-up notification and
+// a scheduled run do not count, and a cron session never takes a question. Only that session's
+// block shows it. Without a session the inbox lists everything, as before.
+func TestQuestionGoesToLastPrompt(t *testing.T) {
 	pool := testpg.Pool(t)
 	s := core.New(pool, core.Config{})
 	startAt(t, s, "a1", alice, repo, "feat-x")
-	startAt(t, s, "a2", alice, repo, "feat-y")
-	startAt(t, s, "a3", alice, otherRepo, "feat-x")
-	startAt(t, s, "a4", alice, repo, "main")
-	// a3 is the most recently active, then a2, a1, a4; a cron run never takes a question
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET heartbeat_at = now() - CASE id
-		WHEN 'a3' THEN interval '1 min' WHEN 'a2' THEN interval '2 min' WHEN 'a1' THEN interval '3 min'
-		ELSE interval '4 min' END WHERE user_key='alice@example.com'`); err != nil {
+	startAt(t, s, "a2", alice, otherRepo, "feat-y")
+	startAt(t, s, "acron", alice, repo, "feat-x")
+	prompt(t, s, "a1", alice)
+	time.Sleep(10 * time.Millisecond)
+	prompt(t, s, "a2", alice)
+	time.Sleep(10 * time.Millisecond)
+	// later: a2's heartbeat, a1's follower and a wake-up of a1 do not move the question to a1
+	ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "<task-notification>done</task-notification>" })
+	if err := s.FollowTouch(ctx, "alice@example.com", "a1"); err != nil {
 		t.Fatal(err)
 	}
-	startAt(t, s, "acron", alice, repo, "feat-z")
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET kind='cron' WHERE id='acron'`); err != nil {
-		t.Fatal(err)
+	ev(t, s, api.Prompt, "acron", alice, func(e *api.Event) {
+		e.Text = "[IMPORTANT: You are running as a scheduled cron job] check"
+	})
+	q1 := askQ(t, s, api.AskRequest{Question: "q1", Repo: repo, Task: "feat-x", SessionID: "nobody"})
+	if got, _ := targetOf(t, s, "alice@example.com", q1); got != "a2" {
+		t.Fatalf("addressee %q, want a2 (the last typed message)", got)
 	}
-	// every session follows the inbox (the polls below would make each a follower in turn)
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET follow_at=now() WHERE user_key='alice@example.com'`); err != nil {
-		t.Fatal(err)
-	}
-
-	sameTask := askQ(t, s, api.AskRequest{Question: "q same task", Repo: repo, Task: "feat-x"})
-	sameRepo := askQ(t, s, api.AskRequest{Question: "q same repo", Repo: repo, Task: "feat-z"})
-	defaultBranch := askQ(t, s, api.AskRequest{Question: "q on main", Repo: repo, Task: "main"})
-	elsewhere := askQ(t, s, api.AskRequest{Question: "q elsewhere", Repo: "github.com/acme/none", Task: "feat-x"})
-	named := askQ(t, s, api.AskRequest{Question: "q named", Repo: repo, Task: "feat-y", ToRepo: otherRepo, ToTask: "feat-x"})
-	namedTask := askQ(t, s, api.AskRequest{Question: "q named task", Repo: otherRepo, ToTask: "feat-y"})
-
-	wantIDs(t, "a1", inboxOf(t, s, "alice@example.com", "a1")["to_me"], sameTask)
-	wantIDs(t, "a2", inboxOf(t, s, "alice@example.com", "a2")["to_me"], sameRepo, defaultBranch, namedTask)
-	wantIDs(t, "a3", inboxOf(t, s, "alice@example.com", "a3")["to_me"], elsewhere, named)
-	wantIDs(t, "a4", inboxOf(t, s, "alice@example.com", "a4")["to_me"])
+	wantIDs(t, "a1 follower", inboxOf(t, s, "alice@example.com", "a1")["to_me"])
+	wantIDs(t, "a2 follower", inboxOf(t, s, "alice@example.com", "a2")["to_me"], q1)
 	wantIDs(t, "cron", inboxOf(t, s, "alice@example.com", "acron")["to_me"])
-	// without a session: everything, as for clients before v0.3 and a person's own inbox
-	all := inboxOf(t, s, "alice@example.com", "")
-	wantIDs(t, "all", all["to_me"], sameTask, sameRepo, defaultBranch, elsewhere, named, namedTask)
-	for _, x := range all["to_me"] {
-		if x.TargetSession == "" {
-			t.Fatalf("no addressee: %+v", x)
-		}
+	if r := prompt(t, s, "a1", alice); strings.Contains(r.Context, "q1") {
+		t.Fatalf("a1 shows the question of a2: %q", r.Context)
 	}
+	// a1 now has the latest message, but the question stays with a2, which shows it
+	if r := ev(t, s, api.Prompt, "a2", alice, func(e *api.Event) { e.Text = "<task-notification>x</task-notification>" }); !strings.Contains(r.Context, "q1") {
+		t.Fatalf("a2 block: %q", r.Context)
+	}
+	// the next question goes to a1
+	q2 := askQ(t, s, api.AskRequest{Question: "q2"})
+	if got, _ := targetOf(t, s, "alice@example.com", q2); got != "a1" {
+		t.Fatalf("addressee %q, want a1", got)
+	}
+	// a session start lists only the open questions addressed to it
+	r := ev(t, s, api.SessionStart, "a2", alice, func(e *api.Event) { e.Repo, e.Task, e.Source = otherRepo, "feat-y", "resume" })
+	if strings.Contains(r.Context, "q2") {
+		t.Fatalf("a2 shows a1's question: %q", r.Context)
+	}
+	// without a session: everything, as for clients before v0.3 and a person's own inbox
+	wantIDs(t, "all", inboxOf(t, s, "alice@example.com", "")["to_me"], q1, q2)
 	// another person's session is refused
 	if _, err := s.InboxFor(ctx, "bob@example.com", "a1"); core.StatusOf(err) != http.StatusForbidden {
 		t.Fatalf("foreign session: %v", err)
 	}
 }
 
-// The addressee closes or goes quiet: the next poll addresses the question to the best session
-// left. With none, the question has no addressee and wakes nobody until a session can take it,
-// such as one whose inbox follower polls.
-func TestQuestionReaddressed(t *testing.T) {
+// The addressee closes before the question is delivered: it goes to the open session with the
+// next latest message. A delivered question stays where it was shown. With no open session the
+// question has no addressee until one opens.
+func TestQuestionReaddressedOnClose(t *testing.T) {
 	pool := testpg.Pool(t)
 	s := core.New(pool, core.Config{})
-	startAt(t, s, "a1", alice, repo, "feat-x")
-	startAt(t, s, "a2", alice, repo, "feat-y")
-	startAt(t, s, "a3", alice, otherRepo, "feat-x")
-	q := askQ(t, s, api.AskRequest{Question: "where is the fix?", Repo: repo, Task: "feat-x"})
-	wantIDs(t, "a1", inboxOf(t, s, "alice@example.com", "a1")["to_me"], q)
-
-	// a1 closes: the follower of a1 no longer gets it, a2 (same repository) does
+	for _, sid := range []string{"a1", "a2", "a3"} {
+		startAt(t, s, sid, alice, repo, "feat-x")
+		prompt(t, s, sid, alice)
+		time.Sleep(10 * time.Millisecond)
+	}
+	q1 := askQ(t, s, api.AskRequest{Question: "q1"})
+	q2 := askQ(t, s, api.AskRequest{Question: "q2"})
+	if got, _ := targetOf(t, s, "alice@example.com", q1); got != "a3" {
+		t.Fatalf("addressee %q, want a3", got)
+	}
+	// a3 shows q1 and q2 (delivered), then a new q3 arrives and a3 closes before showing it
+	if r := ev(t, s, api.Prompt, "a3", alice, func(e *api.Event) { e.Text = "<task-notification>x</task-notification>" }); !strings.Contains(r.Context, "q1") {
+		t.Fatalf("a3 block: %q", r.Context)
+	}
+	q3 := askQ(t, s, api.AskRequest{Question: "q3"})
+	ev(t, s, api.SessionEnd, "a3", alice, nil)
+	if got, _ := targetOf(t, s, "alice@example.com", q3); got != "a2" {
+		t.Fatalf("q3 addressee %q, want a2 (the next latest message)", got)
+	}
+	for _, id := range []int64{q1, q2} {
+		if got, _ := targetOf(t, s, "alice@example.com", id); got != "a3" {
+			t.Fatalf("delivered #%d moved to %q", id, got)
+		}
+	}
+	wantIDs(t, "a2", inboxOf(t, s, "alice@example.com", "a2")["to_me"], q3)
+	// every session closes: a new question has no addressee; the next session to open takes it
 	ev(t, s, api.SessionEnd, "a1", alice, nil)
-	wantIDs(t, "a1 closed", inboxOf(t, s, "alice@example.com", "a1")["to_me"])
-	wantIDs(t, "a2", inboxOf(t, s, "alice@example.com", "a2")["to_me"], q)
-	var follow *string
-	if err := pool.QueryRow(ctx, `SELECT follow_at::text FROM sessions WHERE id='a1'`).Scan(&follow); err != nil || follow != nil {
-		t.Fatalf("a closed session follows: %v %v", follow, err)
+	ev(t, s, api.SessionEnd, "a2", alice, nil)
+	q4 := askQ(t, s, api.AskRequest{Question: "q4"})
+	if got, _ := targetOf(t, s, "alice@example.com", q4); got != "" {
+		t.Fatalf("q4 addressee %q, want none", got)
 	}
-
-	// everyone goes quiet (no heartbeat, no follower): no addressee
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET heartbeat_at=now()-interval '1 hour', follow_at=NULL`); err != nil {
-		t.Fatal(err)
+	if r := ev(t, s, api.SessionStart, "a5", alice, func(e *api.Event) { e.Repo = repo }); !strings.Contains(r.Context, "q4") {
+		t.Fatalf("a5 start: %q", r.Context)
 	}
-	all := inboxOf(t, s, "alice@example.com", "")
-	if len(all["to_me"]) != 1 || all["to_me"][0].TargetSession != "" {
-		t.Fatalf("addressee of a quiet person: %+v", all["to_me"])
+	if got, _ := targetOf(t, s, "alice@example.com", q4); got != "a5" {
+		t.Fatalf("q4 addressee %q, want a5", got)
 	}
-	// a3's follower polls: it can take the question now (and a2's quiet session cannot)
-	wantIDs(t, "a3 follows", inboxOf(t, s, "alice@example.com", "a3")["to_me"], q)
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET heartbeat_at=now() WHERE id='a2'`); err != nil {
-		t.Fatal(err)
-	}
-	// the addressee stays while it can take the question (no second wake-up)
-	wantIDs(t, "a2 back", inboxOf(t, s, "alice@example.com", "a2")["to_me"])
-	wantIDs(t, "a3 stays", inboxOf(t, s, "alice@example.com", "a3")["to_me"], q)
-
-	// a session closed by Sweep for an idle operator still follows; questions asked while no
-	// session can take them, or whose addressee went quiet, go to the first one that can
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET status='ended', ended_at=heartbeat_at, follow_at=NULL`); err != nil {
-		t.Fatal(err)
-	}
-	q2 := askQ(t, s, api.AskRequest{Question: "and the tests?", Repo: repo, Task: "feat-x"})
-	if box := inboxOf(t, s, "alice@example.com", ""); box["to_me"][0].ID != q2 || box["to_me"][0].TargetSession != "" {
-		t.Fatalf("addressee of nobody: %+v", box["to_me"])
-	}
-	wantIDs(t, "idle a2 follows", inboxOf(t, s, "alice@example.com", "a2")["to_me"], q, q2)
 }
 
-// The answer to a question wakes only the session that asked it: the one the client named,
-// else the asker's session that best fits the asker's repository and task.
-func TestAnswerWakesAskingSession(t *testing.T) {
+// An answer reaches only the session that asked: its follower and its teamx block. Another
+// session of the asker neither shows it nor is woken, even when it follows the inbox and the
+// asking one does not. Asked without a session (an older client) or from a session that has
+// closed, the answer reaches no session and stays in the inbox.
+func TestAnswerOnlyToAskingSession(t *testing.T) {
 	pool := testpg.Pool(t)
 	s := core.New(pool, core.Config{})
 	startAt(t, s, "a1", alice, repo, "feat-x")
-	startAt(t, s, "b1", bob, repo, "feat-x")
-	startAt(t, s, "b2", bob, repo, "feat-y")
-	q1 := askQ(t, s, api.AskRequest{Question: "from b1", Repo: repo, Task: "feat-x"})
-	q2 := askQ(t, s, api.AskRequest{Question: "from b2", Repo: repo, Task: "feat-x", SessionID: "b2"})
-	q3 := askQ(t, s, api.AskRequest{Question: "foreign session", Repo: repo, Task: "feat-y", SessionID: "a1"})
-	// both asking sessions follow the inbox (else an answer goes to a session that does)
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET follow_at=now() WHERE user_key='bob@example.com'`); err != nil {
+	startAt(t, s, "home", bob, repo, "feat-x")
+	startAt(t, s, "work", bob, repo, "feat-x")
+	prompt(t, s, "work", bob)
+	if err := s.FollowTouch(ctx, "bob@example.com", "work"); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []int64{q1, q2, q3} {
-		if _, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: q, Answer: "done"}); err != nil {
+	notes := listen(t, s)
+	q1 := askQ(t, s, api.AskRequest{Question: "q1", SessionID: "home"})
+	qOld := askQ(t, s, api.AskRequest{Question: "q old client"})
+	qGone := askQ(t, s, api.AskRequest{Question: "q gone", SessionID: "work"})
+	for id, a := range map[int64]string{q1: "a-one", qOld: "a-old", qGone: "a-gone"} {
+		if id == qGone {
+			ev(t, s, api.SessionEnd, "work", bob, nil)
+		}
+		if _, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: id, Answer: a}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wantIDs(t, "b1", inboxOf(t, s, "bob@example.com", "b1")["from_me"], q1)
-	wantIDs(t, "b2", inboxOf(t, s, "bob@example.com", "b2")["from_me"], q2, q3)
-	wantIDs(t, "bob", inboxOf(t, s, "bob@example.com", "")["from_me"], q1, q2, q3)
+	waitNote(t, notes, q1, "home")
+	if _, from := targetOf(t, s, "bob@example.com", qOld); from != "" {
+		t.Fatalf("old client's answer goes to %q", from)
+	}
+	if _, from := targetOf(t, s, "bob@example.com", qGone); from != "work" {
+		t.Fatalf("answer of a closed session moved to %q", from)
+	}
+	wantIDs(t, "home follower", inboxOf(t, s, "bob@example.com", "home")["from_me"], q1)
+	startAt(t, s, "work2", bob, repo, "feat-x")
+	wantIDs(t, "work2 follower", inboxOf(t, s, "bob@example.com", "work2")["from_me"])
+	r := prompt(t, s, "work2", bob)
+	for _, a := range []string{"a-one", "a-old", "a-gone"} {
+		if strings.Contains(r.Context, a) {
+			t.Fatalf("work2 shows %s: %q", a, r.Context)
+		}
+	}
+	if r := prompt(t, s, "home", bob); !strings.Contains(r.Context, "a-one") || strings.Contains(r.Context, "a-old") ||
+		strings.Contains(r.Context, "a-gone") {
+		t.Fatalf("home block: %q", r.Context)
+	}
+	// team_inbox / teamx inbox (no session) list them all
+	wantIDs(t, "inbox", inboxOf(t, s, "bob@example.com", "")["from_me"], q1, qOld, qGone)
 }
 
-// Of two sessions of equal rank the one whose inbox follower polls takes the question, even
-// when the other had the later heartbeat: only a follower wakes on it.
-func TestQuestionPrefersFollowingSession(t *testing.T) {
-	pool := testpg.Pool(t)
-	s := core.New(pool, core.Config{})
-	startAt(t, s, "f1", alice, repo, "feat-x")
-	startAt(t, s, "f2", alice, repo, "feat-x")
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET heartbeat_at = now() - CASE id
-		WHEN 'f1' THEN interval '1 min' ELSE interval '3 min' END,
-		follow_at = CASE id WHEN 'f2' THEN now() - interval '10 s' END
-		WHERE user_key='alice@example.com'`); err != nil {
-		t.Fatal(err)
+func listen(t *testing.T, s *core.Service) <-chan core.PushNote {
+	t.Helper()
+	lctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	ready := make(chan struct{})
+	got := make(chan core.PushNote, 100)
+	go func() { _ = s.Listen(lctx, func() { close(ready) }, func(n core.PushNote) { got <- n }) }()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("listen: not ready")
 	}
-	id := askQ(t, s, api.AskRequest{Question: "q to the follower", Repo: repo, Task: "feat-x"})
-	wantIDs(t, "f2", inboxOf(t, s, "alice@example.com", "f2")["to_me"], id)
-	wantIDs(t, "f1", inboxOf(t, s, "alice@example.com", "f1")["to_me"])
+	return got
+}
+
+// waitNote waits for a notification of question id addressed (answer) to session fs.
+func waitNote(t *testing.T, notes <-chan core.PushNote, id int64, fs string) {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case n := <-notes:
+			if n.T == "i" && n.ID == id && n.FromSession == fs {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no notification of #%d for %s", id, fs)
+		}
+	}
 }

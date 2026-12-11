@@ -345,7 +345,7 @@ func TestInboxNoticeShownOnce(t *testing.T) {
 	var ask api.AskResponse
 	if err := c.Do(context.Background(), "POST", "/v1/ask", api.AskRequest{
 		Actor: api.Actor{Name: "Bob", Email: "bob@example.com"}, ToUser: "alice@example.com",
-		Question: "Which billing client does the export use?"}, &ask); err != nil {
+		Question: "Which billing client does the export use?", SessionID: "b1"}, &ask); err != nil {
 		t.Fatal(err)
 	}
 	msg, ctx := prompt("Alice", "a1")

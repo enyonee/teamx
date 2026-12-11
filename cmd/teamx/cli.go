@@ -229,15 +229,13 @@ func (x *cli) nowCmd(args []string) error {
 func (x *cli) ask(args []string) error {
 	fs := newFlags("ask", x.errw)
 	asJSON := fs.Bool("json", false, "machine-readable output")
-	toRepo := fs.String("repo", "", "the teammate's repository: wakes their session there")
-	toTask := fs.String("task", "", "the teammate's task: wakes their session on it")
-	session := fs.String("session", "", "the asking agent session: only it is woken by the answer")
+	session := fs.String("session", "", "the asking agent session: only it gets the answer (none: see teamx inbox)")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(rest) < 2 {
-		return errors.New(`usage: teamx ask <name|e-mail> <question…> [--repo R] [--task T] [--session ID] [--json]   (names come from "teamx now")`)
+		return errors.New(`usage: teamx ask <name|e-mail> <question…> [--session ID] [--json]   (names come from "teamx now")`)
 	}
 	if err := x.refusePrivate("ask"); err != nil {
 		return err
@@ -245,7 +243,7 @@ func (x *cli) ask(args []string) error {
 	to, question := rest[0], strings.Join(rest[1:], " ")
 	var out api.AskResponse
 	err = x.call("POST", "/v1/ask", api.AskRequest{Actor: x.actor(), ToUser: to, Question: redact.String(question),
-		Repo: ident.Repo(x.cwd), Task: ident.Task(x.cwd), SessionID: *session, ToRepo: *toRepo, ToTask: *toTask}, &out)
+		Repo: ident.Repo(x.cwd), Task: ident.Task(x.cwd), SessionID: *session}, &out)
 	if err != nil {
 		return err
 	}

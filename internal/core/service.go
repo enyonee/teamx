@@ -627,8 +627,13 @@ func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Eve
 			return api.EventResponse{}, err
 		}
 	}
+	// a message the person typed makes this session the addressee of their next question (see
+	// target.go); a wake-up notification or a scheduled run does not
+	typed := strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimLeft(text, " \t\n"), notificationPrefix) &&
+		kind != "cron"
 	if _, err := tx.Exec(ctx, `UPDATE sessions SET turns=turns+1, goal=$2, plan=$3, kind=$4, heartbeat_at=now(),
-		status='active', ended_at=NULL, waiting_since=NULL WHERE id=$1`, x.ID, goal, plan, kind); err != nil {
+		status='active', ended_at=NULL, waiting_since=NULL,
+		last_prompt_at=CASE WHEN $5 THEN now() ELSE last_prompt_at END WHERE id=$1`, x.ID, goal, plan, kind, typed); err != nil {
 		return api.EventResponse{}, err
 	}
 	out, notice, err := s.updates(ctx, tx, x)
@@ -732,6 +737,10 @@ func (s *Service) sessionEnd(ctx context.Context, tx pgx.Tx, ev *api.Event) (api
 		return api.EventResponse{}, err
 	}
 	if _, err := tx.Exec(ctx, "UPDATE sessions SET status='ended', ended_at=now(), follow_at=NULL WHERE id=$1", x.ID); err != nil {
+		return api.EventResponse{}, err
+	}
+	// a question not delivered to this session yet goes to the next one (see target.go)
+	if err := s.retarget(ctx, tx, x.UserKey); err != nil {
 		return api.EventResponse{}, err
 	}
 	if ev.Transcript != "" {
@@ -993,48 +1002,53 @@ func inboxNotice(qs, outs []inboxItem) string {
 	return strings.Join(lines, "\n")
 }
 
-// inboxLines lists questions addressed to user and outcomes of user's own questions.
+// inboxLines lists, for one session of user, the questions addressed to that session and the
+// outcomes of the questions it asked (see target.go: the person's other sessions do not show
+// them).
 //
-// all=true (session start) lists the open questions; otherwise only those not delivered
-// yet. At most inboxShown items per section are shown, the newest, each cut to
-// inboxQuestionRunes or inboxAnswerRunes, while their lines fit into budget bytes (the first item is always shown);
-// a closing line counts what was left out and points to team_inbox for the full text. One UPDATE expires overdue questions, claims fresh questions and unseen outcomes; a
-// concurrent claim of the same row re-checks the WHERE clause after the row lock, so two
-// parallel sessions of one user never both receive the same item.
-//
-// Fallback while no session of user follows the inbox (nothing wakes on a question): a
-// question already delivered to another session is shown once more in the block of every
-// session that has not shown it yet (inbox.shown_in), until it is answered or expires.
+// all=true (session start) lists the open questions addressed to the session; otherwise only
+// those not delivered yet. At most inboxShown items per section are shown, the newest, each cut
+// to inboxQuestionRunes or inboxAnswerRunes, while their lines fit into budget bytes (the first
+// item is always shown); a closing line counts what was left out and points to team_inbox for
+// the full text. First the user's undelivered questions without an open addressee are
+// addressed (retarget). One UPDATE expires overdue questions, claims fresh questions and unseen
+// outcomes; a concurrent claim of the same row re-checks the WHERE clause after the row lock,
+// so an item is never delivered twice.
 func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session string, all bool, budget int) ([]string, string, error) {
 	type q = inboxItem
-	follower, err := s.anyFollower(ctx, tx, user)
-	if err != nil {
+	if err := s.retarget(ctx, tx, user); err != nil {
 		return nil, "", err
 	}
-	rows, err := tx.Query(ctx, `UPDATE inbox SET
+	// mine: the row is shown in this session (its addressee, or the session that asked it)
+	rows, err := tx.Query(ctx, `WITH m AS (SELECT id,
+		  $2 <> '' AND to_user = $1 AND target_session = $2 AS to_here,
+		  $2 <> '' AND from_user = $1 AND from_session = $2 AS from_here
+		FROM inbox WHERE to_user = $1 OR from_user = $1)
+		UPDATE inbox SET
 		  status = CASE WHEN status IN ('pending','delivered') AND expires_at < now() THEN 'expired'
-		                WHEN status = 'pending' AND to_user = $1 THEN 'delivered' ELSE status END,
-		  delivered_at = CASE WHEN status = 'pending' AND to_user = $1 AND expires_at >= now() THEN now()
+		                WHEN status = 'pending' AND m.to_here THEN 'delivered' ELSE status END,
+		  delivered_at = CASE WHEN status = 'pending' AND m.to_here AND expires_at >= now() THEN now()
 		                ELSE delivered_at END,
-		  outcome_seen = CASE WHEN from_user = $1 AND (status IN ('answered','expired') OR expires_at < now()) THEN true
-		                ELSE outcome_seen END,
-		  shown_in = CASE WHEN to_user = $1 AND $2 <> '' AND status IN ('pending','delivered') AND expires_at >= now()
-		                AND NOT $2 = ANY(shown_in) THEN shown_in || $2::text ELSE shown_in END
-		WHERE (to_user = $1 AND status = 'pending')
-		   OR (to_user = $1 AND status = 'delivered' AND expires_at >= now() AND $2 <> '' AND NOT $3
-		       AND NOT $2 = ANY(shown_in))
+		  outcome_seen = CASE WHEN m.from_here AND (status IN ('answered','expired') OR expires_at < now()) THEN true
+		                ELSE outcome_seen END
+		FROM m WHERE inbox.id = m.id AND (
+		      (m.to_here AND status = 'pending')
 		   OR (to_user = $1 AND status IN ('pending','delivered') AND expires_at < now())
 		   OR (from_user = $1 AND status IN ('pending','delivered') AND expires_at < now())
-		   OR (from_user = $1 AND NOT outcome_seen AND status IN ('answered','expired'))
-		RETURNING id,
+		   OR (m.from_here AND NOT outcome_seen AND status IN ('answered','expired')))
+		RETURNING inbox.id,
 		  CASE WHEN to_user = $1 THEN from_name || ' (' || from_user || ')' ELSE to_name || ' (' || to_user || ')' END,
-		  question, COALESCE(answer,''), status, hops, to_user = $1`, user, session, follower)
+		  question, COALESCE(answer,''), status, hops, to_user = $1, m.to_here, m.from_here`, user, session)
 	if err != nil {
 		return nil, "", err
 	}
-	claimed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q, error) {
-		var x q
-		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe)
+	type claim struct {
+		q
+		toHere, fromHere bool
+	}
+	claimed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (claim, error) {
+		var x claim
+		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.toHere, &x.fromHere)
 		return x, err
 	})
 	if err != nil {
@@ -1043,26 +1057,20 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 	var qs, outs []q
 	for _, x := range claimed {
 		switch {
-		case x.ToMe && x.Status == "delivered":
-			qs = append(qs, x)
-		case !x.ToMe:
-			outs = append(outs, x)
+		case x.ToMe && x.toHere && x.Status == "delivered":
+			qs = append(qs, x.q)
+		case !x.ToMe && x.fromHere:
+			outs = append(outs, x.q)
 		}
 	}
 	notice := inboxNotice(qs, outs)
 	qTotal := len(qs)
 	if all {
-		// the session start lists every open question: none of them is shown again on a prompt
-		if session != "" {
-			if _, err := tx.Exec(ctx, `UPDATE inbox SET shown_in = shown_in || $2::text WHERE to_user=$1
-				AND status IN ('pending','delivered') AND expires_at >= now() AND NOT $2 = ANY(shown_in)`,
-				user, session); err != nil {
-				return nil, "", err
-			}
-		}
+		// the session start lists every open question addressed to this session
 		rows, err := tx.Query(ctx, `SELECT id, from_name || ' (' || from_user || ')', question, '', status, hops, true,
-			count(*) OVER () FROM inbox WHERE to_user=$1 AND status IN ('pending','delivered') ORDER BY id DESC LIMIT $2`,
-			user, inboxShown)
+			count(*) OVER () FROM inbox WHERE to_user=$1 AND $3 <> '' AND target_session=$3
+			  AND status IN ('pending','delivered') ORDER BY id DESC LIMIT $2`,
+			user, inboxShown, session)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1552,31 +1560,22 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		if err := s.touchPerson(ctx, tx, r.Actor); err != nil {
 			return err
 		}
-		// the asking session (its answer wakes only it) and the recipient's session the question
-		// wakes (see target.go)
+		// the asking session (its answer reaches only it; unknown: none) and the recipient's
+		// session where they last sent a message (see target.go)
 		task := targetTask(clip(r.Task, 200))
-		toRepo, toTask := clip(strings.TrimSpace(r.ToRepo), 200), targetTask(clip(r.ToTask, 200))
-		if toRepo == "" && toTask == "" {
-			toRepo, toTask = repo, task
-		}
 		fromSession, err := ownedSession(ctx, tx, from, clip(r.SessionID, 128))
 		if err != nil {
 			return err
 		}
-		if fromSession == "" {
-			if fromSession, err = s.pickSession(ctx, tx, from, repo, task); err != nil {
-				return err
-			}
-		}
-		target, err := s.pickSession(ctx, tx, to, toRepo, toTask)
+		target, err := s.pickSession(ctx, tx, to)
 		if err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO inbox(from_user,from_name,to_user,to_name,repo,question,question_hash,
-			auto_answer,auto_sources,expires_at,hops,parent_id,task,to_repo,to_task,from_session,target_session)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,'')) RETURNING id`,
+			auto_answer,auto_sources,expires_at,hops,parent_id,task,from_session,target_session)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,'')) RETURNING id`,
 			from, r.Actor.Display(), to, toName, repo, question, qhash, answer, kj, expires, hops, parent,
-			task, toRepo, toTask, fromSession, target).Scan(&qid); err != nil {
+			task, fromSession, target).Scan(&qid); err != nil {
 			return err
 		}
 		if _, err := s.addEvent(ctx, tx, fromSession, from, r.Actor.Display(), repo, "", "question",
@@ -1633,14 +1632,6 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 			WHERE id=$1`, r.QuestionID, answer); err != nil {
 			return err
 		}
-		// the answer wakes the asking session, or a follower of the asker (see target.go)
-		asker, err := s.canonKey(ctx, tx, from)
-		if err != nil {
-			return err
-		}
-		if err := s.readdressAnswers(ctx, tx, asker, r.QuestionID); err != nil {
-			return err
-		}
 		sid, err := ownedSession(ctx, tx, to, clip(strings.TrimSpace(r.SessionID), 128))
 		if err != nil {
 			return err
@@ -1671,8 +1662,8 @@ type InboxItem struct {
 	AnsweredAt *time.Time `json:"answered_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	Hops       int        `json:"hops"`
-	// TargetSession: the recipient's session the question wakes; FromSession: the asking
-	// session, which its answer wakes (see target.go).
+	// TargetSession: the recipient's session the question goes to; FromSession: the asking
+	// session, the only one its answer reaches (see target.go).
 	TargetSession string `json:"target_session,omitempty"`
 	FromSession   string `json:"from_session,omitempty"`
 }
@@ -1683,9 +1674,9 @@ func (s *Service) Inbox(ctx context.Context, user string) (map[string][]InboxIte
 }
 
 // InboxFor lists questions to and from a user; nothing is marked delivered. It first addresses
-// the user's open questions to their sessions (see retarget). With session (the poll of that
-// session's inbox follower) the poll is recorded and only what wakes this session is listed:
-// questions addressed to it and the user's questions it asked; without, everything.
+// the user's undelivered questions without an open addressee (see retarget). With session (the
+// poll of that session's inbox follower) the poll is recorded and only what wakes this session
+// is listed: questions addressed to it and the user's questions it asked; without, everything.
 func (s *Service) InboxFor(ctx context.Context, user, session string) (map[string][]InboxItem, error) {
 	user, err := s.canonKey(ctx, s.pool, strings.ToLower(strings.TrimSpace(user)))
 	if err != nil {

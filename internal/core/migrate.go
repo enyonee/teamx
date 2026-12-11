@@ -482,6 +482,12 @@ BEGIN
   RETURN NULL;
 END $f$;
 `},
+	{13, "a question goes to the session where its recipient last sent a message", `
+-- set by a prompt the person typed (not a wake-up notification, not a scheduled run); the open
+-- session with the latest one is the addressee of a question (see target.go)
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_prompt_at timestamptz;
+CREATE INDEX IF NOT EXISTS sessions_user_prompt ON sessions(user_key, last_prompt_at DESC);
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

@@ -132,8 +132,8 @@ func (s *Service) CanonUser(ctx context.Context, user string) (string, error) {
 }
 
 // FollowTouch does for a session whose follower holds a WebSocket what its poll did: records
-// that it follows (so questions can be addressed to it) and addresses the user's open questions
-// without a live addressee. Call it about once a minute; user is a primary key.
+// that it follows (a session closed by Sweep stays open while it does) and addresses the user's
+// undelivered questions without an open addressee. Call it about once a minute; user is a primary key.
 func (s *Service) FollowTouch(ctx context.Context, user, session string) error {
 	if session != "" {
 		if err := s.followPoll(ctx, s.pool, user, clip(strings.TrimSpace(session), 128)); err != nil {

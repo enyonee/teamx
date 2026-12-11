@@ -111,6 +111,8 @@ func TestPushAcrossServers(t *testing.T) {
 	start(t, a.URL, "alice-1", wsAlice, "r", "T-1")
 	start(t, a.URL, "bob-1", wsBob, "r", "T-1")
 	start(t, a.URL, "bob-2", wsBob, "other", "")
+	// Bob last wrote in bob-1: the question goes there
+	postJSON(t, a.URL, "/v1/events", api.Event{Type: api.Prompt, SessionID: "bob-1", Actor: wsBob, Repo: "r", Text: "go"}, nil)
 
 	bob1 := dialWS(t, a.URL, "user=Bob@example.com&session=bob-1")
 	bob2 := dialWS(t, a.URL, "user=bob@example.com&session=bob-2")

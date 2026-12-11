@@ -102,14 +102,14 @@ func TestFullFlow(t *testing.T) {
 		}
 	}
 
-	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "Which driver does the store use?", Repo: repo})
+	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "Which driver does the store use?", Repo: repo, SessionID: "b2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ask.AnsweredBy != "search" || !strings.Contains(ask.AutoAnswer, "use pgx v5") || !ask.RecipientSessionLive || ask.ToUser != "alice@example.com" {
 		t.Fatalf("ask: %+v", ask)
 	}
-	dup, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "Alice", Question: "which driver does the  store use?", Repo: repo})
+	dup, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "Alice", Question: "which driver does the  store use?", Repo: repo, SessionID: "b2"})
 	if err != nil || !dup.Duplicate || dup.QuestionID != ask.QuestionID {
 		t.Fatalf("duplicate ask: %+v %v", dup, err)
 	}
@@ -249,17 +249,13 @@ func TestLazySessionAndTaskNotification(t *testing.T) {
 	}
 }
 
-// While a session of the recipient follows the inbox (its follower wakes on the question), two
-// parallel prompts of other sessions show a question once between them.
+// Two parallel prompts of the recipient's sessions show a question once between them (only its
+// addressee shows it).
 func TestParallelSessionsGetQuestionOnce(t *testing.T) {
 	s := newSvc(t, core.Config{})
 	ev(t, s, api.SessionStart, "a1", alice, nil)
 	ev(t, s, api.SessionStart, "a2", alice, nil)
-	ev(t, s, api.SessionStart, "af", alice, nil)
 	ev(t, s, api.SessionStart, "b1", bob, nil)
-	if _, err := s.InboxFor(ctx, "alice@example.com", "af"); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "status of the migration?"}); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +282,7 @@ func TestQuestionExpiry(t *testing.T) {
 	s := newSvc(t, core.Config{QuestionTTL: time.Millisecond})
 	ev(t, s, api.SessionStart, "a1", alice, nil)
 	ev(t, s, api.SessionStart, "b1", bob, nil)
-	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "anyone there?"})
+	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "anyone there?", SessionID: "b1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,6 +354,7 @@ func TestDigestBoundKeepsInboxCapped(t *testing.T) {
 		ev(t, s, api.Prompt, "a"+string(rune('0'+i)), alice, func(e *api.Event) { e.Text = strings.Repeat("long goal ", 30) })
 	}
 	ev(t, s, api.SessionStart, "b0", bob, nil)
+	ev(t, s, api.SessionEnd, "b0", bob, nil) // the question waits for the next session of bob
 	long := strings.Repeat("question words ", 60) + "QEND"
 	if _, err := s.Ask(ctx, api.AskRequest{Actor: alice, ToUser: "bob", Question: long}); err != nil {
 		t.Fatal(err)
@@ -398,7 +395,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 	var ids []int64
 	for i := range 30 {
 		q := fmt.Sprintf("question %d ", i) + strings.Repeat("words ", 1400)
-		r, err := s.Ask(ctx, api.AskRequest{Actor: alice, ToUser: "bob", Question: q})
+		r, err := s.Ask(ctx, api.AskRequest{Actor: alice, ToUser: "bob", Question: q, SessionID: "a0"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,6 +404,14 @@ func TestInboxBoundedInContext(t *testing.T) {
 	up := ev(t, s, api.Prompt, "b0", bob, func(e *api.Event) { e.Text = "hi" }).Context
 	if len(up) > 2500 || !strings.Contains(up, "team_inbox") || !strings.Contains(up, "question 29") {
 		t.Fatalf("updates inbox unbounded: %d bytes:\n%.600s", len(up), up)
+	}
+	// b0 closes; questions asked meanwhile go to the next session, whose digest lists them
+	ev(t, s, api.SessionEnd, "b0", bob, nil)
+	for i := range 30 {
+		q := fmt.Sprintf("later %d ", i) + strings.Repeat("words ", 1400)
+		if _, err := s.Ask(ctx, api.AskRequest{Actor: alice, ToUser: "bob", Question: q, SessionID: "a0"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	d := ev(t, s, api.SessionStart, "b1", bob, nil).Context
 	if len(d) > 2500 || !strings.Contains(d, "more questions to you") || !strings.Contains(d, "team_inbox") {
@@ -429,7 +434,7 @@ func TestInboxNoticeOnce(t *testing.T) {
 	s := newSvc(t, core.Config{})
 	ev(t, s, api.SessionStart, "b1", bob, nil)
 	ev(t, s, api.SessionStart, "a1", alice, nil)
-	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "which flag gates the export?"})
+	ask, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "which flag gates the export?", SessionID: "b1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,8 +461,9 @@ func TestInboxNoticeOnce(t *testing.T) {
 	if _, err := s.InboxFor(ctx, "alice@example.com", "a1"); err != nil {
 		t.Fatal(err)
 	}
+	// another session of alice neither notifies nor lists it: the question went to a1
 	r = ev(t, s, api.SessionStart, "a2", alice, nil)
-	if r.Notice != "" || !strings.Contains(r.Context, "which flag") || !strings.Contains(r.Context, "show them to your operator") {
+	if r.Notice != "" || strings.Contains(r.Context, "which flag") {
 		t.Fatalf("new session: notice %q, context:\n%s", r.Notice, r.Context)
 	}
 	if _, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: ask.QuestionID, Answer: "EXPORT_V2"}); err != nil {

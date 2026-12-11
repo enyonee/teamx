@@ -363,7 +363,7 @@ func TestInboxFollowOnce(t *testing.T) {
 }
 
 // Of a person's sessions, each following its inbox with --once --session, only the one the
-// question is addressed to wakes up (here: the task the asker named), and only the asking
+// question is addressed to wakes up (where the person last wrote), and only the asking
 // session wakes up for the answer; `teamx inbox` without a session still lists everything.
 func TestInboxFollowWakesOneSession(t *testing.T) {
 	e := newEnv(t)
@@ -382,6 +382,14 @@ func TestInboxFollowWakesOneSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Alice last wrote in A2: the question goes there
+	for _, sid := range []string{"A1", "A2"} {
+		if _, err := e.svc.HandleEvent(ctx, api.Event{Type: api.Prompt, SessionID: sid, Actor: alice,
+			Repo: "github.com/acme/app", Text: "go on"}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	follow := func(name, email, session string) (*syncBuf, chan error, context.CancelFunc) {
 		e.as(t, name, email)
 		var out, errw syncBuf
@@ -399,8 +407,8 @@ func TestInboxFollowWakesOneSession(t *testing.T) {
 	defer cancel1()
 	out2, done2, cancel2 := follow("Alice", "alice@example.com", "A2")
 	defer cancel2()
-	e.as(t, "Bob", "bob@example.com") // asks from B1 (TEAMX_TASK T-7)
-	if _, err := e.run(t, "ask", "alice", "is T-9 merged?", "--task", "T-9"); err != nil {
+	e.as(t, "Bob", "bob@example.com") // asks from B1
+	if _, err := e.run(t, "ask", "alice", "is T-9 merged?", "--session", "B1"); err != nil {
 		t.Fatal(err)
 	}
 	select {

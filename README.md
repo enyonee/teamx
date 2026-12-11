@@ -320,7 +320,7 @@ the repository from the current directory, exactly as for the hooks; every comma
 | Command | What it does |
 |---|---|
 | `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
-| `teamx ask <name> <question…> [--repo R] [--task T]` | asks a teammate: an answer from their stored context at once, their live answer later; `--repo`/`--task` name their session to wake |
+| `teamx ask <name> <question…> [--session ID]` | asks a teammate: an answer from their stored context at once, their live answer later (to the session `--session` names; without it, only in `teamx inbox`) |
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
 | `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question. News is pushed over the server's WebSocket (`GET /v1/ws`, Postgres LISTEN/NOTIFY between server processes) within milliseconds; a dropped connection reconnects within a second and catches up; a server without it, or three failed connects in a row, fall back to polling every `--interval` |
 | `teamx quiet on\|off\|status [--session ID \| --global]` | quiet mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
@@ -343,15 +343,15 @@ answer; a question asking for a decision, an agreement or an opinion it only sho
 starts the command again. An idle session costs no turns, and what arrives during a restart is
 still reported. Codex cannot be woken this way and shows questions on the next prompt.
 
-**Which session wakes up.** With several sessions open, a question wakes only one. Only a session
-whose inbox follower runs can be woken, so a following session comes first; among equals, the one on
-the same repository and task as the question (the asker's, or the ones given with `teamx ask --repo
---task` / `team_ask`), else on the same repository, else the most recently active one. If it closes
-or goes quiet, or does not follow while another session does, the next one takes over. While no
-session of the person follows (e.g. an older client), nothing can be woken: the teamx block of every
-live session shows the question once until it is answered (the first answer stands). An answer wakes
-the session that asked; if that one does not follow and another session of the asker does, the
-answer goes to the following one. The MCP tools name the calling session: the hooks record which
+**Which session gets a question or an answer.** A question goes to one session of the person:
+the one where they last sent a message (typed a prompt; a wake-up by the inbox follower and a
+scheduled run do not count, and a cron session never gets questions). Only that session is woken
+by it and shows it in its teamx block; the person's other sessions neither show it nor wake. If
+that session closes before the question was shown, the open session with the next latest message
+takes it over; with no open session the question waits for the next one. An answer goes only to
+the session that asked. There is no other delivery: when the asking session is unknown (an older
+client) or has closed, no session wakes or shows the answer, and it stays in the inbox
+(`team_inbox`, `teamx inbox`). The MCP tools name the calling session: the hooks record which
 session ran under which agent process, and the MCP server, a child of the same agent, looks up its
 parent (Claude Code also names it in `CLAUDE_CODE_SESSION_ID`, Hermes in `HERMES_SESSION_ID`).
 `teamx inbox` without `--session` lists everything.

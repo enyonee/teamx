@@ -170,7 +170,7 @@ func TestInboxAnswerCarriesQuestion(t *testing.T) {
 	defer srv.Close()
 	ev(t, s, api.SessionStart, "a1", alice, nil)
 	ev(t, s, api.SessionStart, "b1", bob, nil)
-	q, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice@example.com", Question: "which flag gates the export?"})
+	q, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice@example.com", Question: "which flag gates the export?", SessionID: "b1"})
 	if err != nil {
 		t.Fatal(err)
 	}
