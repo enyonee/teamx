@@ -96,9 +96,10 @@ type MultiParser interface {
 // SessionHinter is implemented by adapters that add teamx's own instruction to the context of
 // a session start, outside the teammates' data block. source is the native start source
 // (Claude Code: startup, resume, clear, compact); exe is the teamx binary rendered for a command
-// line. An empty hint adds nothing.
+// line; session is the session id when it is safe to put on a command line, else "". An empty
+// hint adds nothing.
 type SessionHinter interface {
-	SessionHint(source, exe string) string
+	SessionHint(source, exe, session string) string
 }
 
 // Deferrer is implemented by adapters whose agent gives some hooks too little time to talk to

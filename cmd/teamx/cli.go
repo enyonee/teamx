@@ -273,22 +273,20 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	asJSON := fs.Bool("json", false, "machine-readable output")
 	follow := fs.Bool("follow", false, "keep running and print one line per new question to you or answer to yours")
 	interval := fs.Duration("interval", 5*time.Second, "--follow: how often to ask the server")
-	warnEvery := fs.Duration("warn-every", 10*time.Minute, "--follow: at most one warning this often while the server is unreachable")
-	last := fs.Int("last", 0, "--follow: also print the last N items already in the inbox")
 	once := fs.Bool("once", false, "--follow: exit after the first new item (network warnings go to stderr)")
+	session := fs.String("session", "", "--follow --once: the agent session whose state bridges restarts")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) > 0 || (*follow && *asJSON) || (*once && !*follow) {
-		return errors.New("usage: teamx inbox [--json] | teamx inbox --follow [--once] [--interval 5s] [--last N]")
+	if len(rest) > 0 || (*follow && *asJSON) || (*once && !*follow) || (*session != "" && !*once) {
+		return errors.New("usage: teamx inbox [--json] | teamx inbox --follow [--once [--session ID]] [--interval 5s]")
 	}
 	if *follow {
 		if *interval < time.Second {
 			return errors.New("--interval must be at least 1s")
 		}
-		return x.followInbox(ctx, followOpts{interval: *interval, warnEvery: max(*warnEvery, *interval),
-			last: max(*last, 0), once: *once, stateDir: spool.Dir()})
+		return x.followInbox(ctx, followOpts{interval: *interval, once: *once, session: *session, stateDir: spool.StateDir()})
 	}
 	me := x.actor()
 	var out map[string][]core.InboxItem

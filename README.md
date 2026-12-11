@@ -223,7 +223,7 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
 | `teamx ask <name> <question…>` | asks a teammate: an answer from their stored context at once, their live answer later |
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
-| `teamx inbox --follow [--once] [--interval 5s] [--last N]` | stays open and prints one `teamx:` line per new question to you and per answer to yours; `--once` exits after the first news (network warnings on stderr). Only reads, so the agent's hooks still show the question |
+| `teamx inbox --follow [--once [--session ID]] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours; `--once` exits after the first news (network warnings on stderr). Only reads, so the agent's hooks still show the question |
 | `teamx reply <id> <answer…>` | answers a question; the first answer stands |
 | `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
 | `teamx watch [--repo R] [--all] [--turns]` | live feed: new sessions, goals, decisions, questions, answers, endings; Ctrl-C stops |

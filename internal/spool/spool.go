@@ -33,6 +33,16 @@ func Dir() string {
 	return filepath.Join(client.BaseDir("XDG_STATE_HOME", filepath.Join(".local", "state"), "LOCALAPPDATA", "Local"), "teamx", "spool")
 }
 
+// StateDir is where client commands keep small state files that are not events (the spool
+// directory holds events only): TEAMX_STATE_DIR, else $XDG_STATE_HOME/teamx/state, else
+// ~/.local/state/teamx/state (on Windows %LOCALAPPDATA%\teamx\state).
+func StateDir() string {
+	if d := os.Getenv("TEAMX_STATE_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(client.BaseDir("XDG_STATE_HOME", filepath.Join(".local", "state"), "LOCALAPPDATA", "Local"), "teamx", "state")
+}
+
 // Put writes one event to the spool directory atomically.
 func Put(dir string, ev *api.Event) (string, error) {
 	if ev.EventID == "" {

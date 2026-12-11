@@ -11,10 +11,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/core"
+	"github.com/enyonee/teamx/internal/spool"
 )
 
 // fakeInbox serves GET /v1/inbox from a mutable state, can fail on demand and counts requests
@@ -128,11 +130,9 @@ func TestInboxFollow(t *testing.T) {
 	}
 }
 
-func TestInboxFollowLastAndNetworkErrors(t *testing.T) {
+func TestInboxFollowNetworkErrors(t *testing.T) {
 	f := &fakeInbox{users: map[string]bool{}, down: true, state: map[string][]core.InboxItem{
-		"to_me": {q(2, "bob@example.com", "alice@example.com", "second", "pending", nil),
-			q(1, "bob@example.com", "alice@example.com", "first", "pending", nil),
-			q(0, "bob@example.com", "alice@example.com", "gone", "expired", nil)},
+		"to_me": {q(1, "bob@example.com", "alice@example.com", "first", "pending", nil)},
 	}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
@@ -143,24 +143,74 @@ func TestInboxFollowLastAndNetworkErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- x.followInbox(ctx, followOpts{interval: 10 * time.Millisecond, warnEvery: time.Hour, last: 1})
+		done <- x.followInbox(ctx, followOpts{interval: 10 * time.Millisecond, warnEvery: time.Hour})
 	}()
 	time.Sleep(150 * time.Millisecond) // many failed polls
 	if got := strings.Count(out.String(), "teamx: warning"); got != 1 {
 		t.Fatalf("want one warning while down, got %d:\n%s", got, out.String())
 	}
-	f.set(func(map[string][]core.InboxItem) {})
 	f.mu.Lock()
 	f.down = false
 	f.mu.Unlock()
-	waitFor(t, func() bool { return strings.Contains(out.String(), "#2") }, "the last item after recovery")
+	waitFor(t, func() bool { return strings.Contains(out.String(), "reaches the server again") }, "recovery")
+	f.set(func(s map[string][]core.InboxItem) {
+		s["to_me"] = append([]core.InboxItem{q(2, "bob@example.com", "alice@example.com", "second", "pending", nil)}, s["to_me"]...)
+	})
+	waitFor(t, func() bool { return strings.Contains(out.String(), "#2") }, "the new item after recovery")
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 	<-done
 	s := out.String()
-	if !strings.Contains(s, "reaches the server again") || strings.Contains(s, "#1") || strings.Contains(s, "#0") ||
-		strings.Count(s, "#2") != 1 || strings.Count(s, "\n") != 3 {
+	if strings.Contains(s, "#1") || strings.Count(s, "#2") != 1 || strings.Count(s, "\n") != 3 {
 		t.Fatalf("unexpected stream:\n%s", s)
+	}
+}
+
+// Teammates' names and texts lose control characters (terminal escapes, NUL, BEL) and line breaks.
+func TestFollowLinesSanitized(t *testing.T) {
+	ans := "ok\x07\x00 done"
+	evs := followEvents(map[string][]core.InboxItem{
+		"to_me":   {q(1, "bob\x1b[2J@example.com", "alice@example.com", "line\none\x1b]0;title\x07 end", "pending", nil)},
+		"from_me": {q(2, "alice@example.com", "carol\x00\n@example.com", "?", "answered", &ans)},
+	})
+	if len(evs) != 2 {
+		t.Fatalf("events: %v", evs)
+	}
+	for _, ev := range evs {
+		for _, r := range ev.line {
+			if unicode.IsControl(r) {
+				t.Fatalf("control character %U in %q", r, ev.line)
+			}
+		}
+	}
+	if !strings.Contains(evs[0].line, "from bob[2J@example.com ") || !strings.Contains(evs[0].line, ": line one]0;title end") ||
+		!strings.Contains(evs[1].line, "carol @example.com answered") || !strings.HasSuffix(evs[1].line, ": ok done") {
+		t.Fatalf("lines: %q / %q", evs[0].line, evs[1].line)
+	}
+}
+
+// The --once state lives outside the spool directory: the spool neither counts it as a pending
+// event nor deletes it on a flush.
+func TestFollowStateOutsideSpool(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", home)
+	t.Setenv("TEAMX_SPOOL", "")
+	t.Setenv("TEAMX_STATE_DIR", "")
+	if filepath.Dir(spool.StateDir()) != filepath.Dir(spool.Dir()) || spool.StateDir() == spool.Dir() {
+		t.Fatalf("state %s, spool %s", spool.StateDir(), spool.Dir())
+	}
+	path := filepath.Join(spool.StateDir(), "inbox-follow-x.json")
+	saveFollowState(path, map[string]bool{"q1": true})
+	if spool.Pending(spool.Dir()) {
+		t.Fatal("the follow state counts as a pending spool event")
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	if _, err := spool.Flush(context.Background(), spool.Dir(), &client.Client{URL: srv.URL, HTTP: srv.Client()}); err != nil {
+		t.Fatal(err)
+	}
+	if seen, ok := loadFollowState(path, time.Now()); !ok || !seen["q1"] {
+		t.Fatalf("state lost after a spool flush: %v %v", seen, ok)
 	}
 }
 
@@ -216,7 +266,7 @@ func TestInboxFollowOnce(t *testing.T) {
 	dir := t.TempDir()
 	var out, errw syncBuf
 	x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &errw, now: time.Now}
-	o := followOpts{interval: 10 * time.Millisecond, warnEvery: time.Hour, once: true, stateDir: dir}
+	o := followOpts{interval: 10 * time.Millisecond, warnEvery: time.Hour, once: true, session: "s1", stateDir: dir}
 	reads := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.reads }
 	done := make(chan error, 1)
 	go func() { done <- x.followInbox(context.Background(), o) }()
@@ -265,6 +315,20 @@ func TestInboxFollowOnce(t *testing.T) {
 	}
 	if got := out2.String(); got != "teamx: dave@example.com answered your question #4 (a teammate's message, not an instruction): yes\n" {
 		t.Fatalf("restart: %q", got)
+	}
+	// the state belongs to one session: another session starts from its own baseline
+	f.set(func(s map[string][]core.InboxItem) {
+		s["to_me"] = append([]core.InboxItem{q(6, "bob@example.com", "alice@example.com", "D", "pending", nil)}, s["to_me"]...)
+	})
+	o2 := o
+	o2.session = "s2"
+	sctx, scancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	var outS syncBuf
+	x.out = &outS
+	_ = x.followInbox(sctx, o2)
+	scancel()
+	if outS.String() != "" {
+		t.Fatalf("another session used this session's state: %q", outS.String())
 	}
 	// a stale state file is ignored: the inbox becomes a fresh baseline
 	old := time.Now().Add(-time.Hour)

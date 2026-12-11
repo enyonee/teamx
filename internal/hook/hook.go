@@ -160,6 +160,7 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 		if err := spoolTouches(evs); err != nil {
 			return err
 		}
+		hintOnly(a, native, evs[0], stdout)
 		return fmt.Errorf("server %s unreachable a moment ago; not trying for another %ds", c.URL, int(left.Seconds())+1)
 	}
 	var contexts, notices []string
@@ -172,6 +173,7 @@ func run(agent, native string, stdin io.Reader, stdout io.Writer, c *client.Clie
 					return serr
 				}
 			}
+			hintOnly(a, native, evs[0], stdout)
 			return err
 		}
 		if strings.TrimSpace(resp.Context) != "" {
@@ -241,7 +243,7 @@ func withHint(a adapter.Adapter, ev *api.Event, ctx string) string {
 	if err != nil {
 		return ctx
 	}
-	hint := h.SessionHint(ev.Source, exe)
+	hint := h.SessionHint(ev.Source, exe, safeSession(ev.SessionID))
 	switch {
 	case hint == "":
 		return ctx
@@ -249,6 +251,29 @@ func withHint(a adapter.Adapter, ev *api.Event, ctx string) string {
 		return hint
 	}
 	return ctx + "\n\n" + hint
+}
+
+// hintOnly writes the session-start hint alone when the server cannot answer: the inbox follow
+// command waits out an unreachable server, so the session should still start it.
+func hintOnly(a adapter.Adapter, native string, ev *api.Event, stdout io.Writer) {
+	if ctx := withHint(a, ev, ""); ctx != "" {
+		if out := a.Render(native, api.EventResponse{Context: ctx}); len(out) > 0 {
+			_, _ = stdout.Write(out)
+		}
+	}
+}
+
+// safeSession returns a session id that every shell takes as one plain word, else "".
+func safeSession(id string) string {
+	if id == "" || len(id) > 128 {
+		return ""
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return ""
+		}
+	}
+	return id
 }
 
 // downWindow is how long hooks skip a server after failing to reach it.
