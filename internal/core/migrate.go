@@ -321,6 +321,20 @@ ALTER TABLE knowledge ADD COLUMN origin text NOT NULL DEFAULT '';
 -- the goal and result a session's embedding was computed from (md5)
 ALTER TABLE sessions ADD COLUMN embed_hash text NOT NULL DEFAULT '';
 `},
+	{9, "one session of the recipient is woken by a question: its addressee", `
+-- the asker's task, the repository and task the addressee session is chosen by (the asker's,
+-- or the ones the asker named), the asking session (its answer wakes only that session) and
+-- the session of the recipient the question is addressed to (NULL: none live; see target.go)
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS task text NOT NULL DEFAULT '';
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS to_repo text NOT NULL DEFAULT '';
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS to_task text NOT NULL DEFAULT '';
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS from_session text NOT NULL DEFAULT '';
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS target_session text;
+UPDATE inbox SET to_repo = repo WHERE to_repo = '' AND repo <> '';
+-- the last poll of the session's inbox follower: a session whose agent follows the inbox can
+-- be woken even when its operator has been away for a while
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS follow_at timestamptz;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

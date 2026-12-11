@@ -66,7 +66,7 @@ INSERT INTO handoffs(session_id,user_key,task) VALUES ('s1','al@home.com','T');`
 		t.Fatal(err)
 	}
 	applied, err := Migrate(ctx, pool)
-	if err != nil || len(applied) != 2 {
+	if err != nil || len(applied) != len(migrations)-6 {
 		t.Fatalf("%v %v", applied, err)
 	}
 	check := func(sql string, want int) {

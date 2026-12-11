@@ -48,10 +48,14 @@ var tools = []map[string]any{
 		"description": "Ask a teammate (by name, e-mail or key from the team digest). Returns at once an answer " +
 			"assembled from their stored context (session summaries, decisions, transcript excerpts) — draw your own " +
 			"conclusion from it — and puts the question into their inbox; their live answer reaches your context on a " +
-			"later turn. Set parent_question_id when you ask while answering another question.",
+			"later turn. Set parent_question_id when you ask while answering another question. One of their " +
+			"sessions is woken by the question, the one closest to your repository and task; set repo and task " +
+			"when you know theirs (from team_now).",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"to_user", "question"},
 			"properties": map[string]any{"to_user": map[string]any{"type": "string"},
 				"question":           map[string]any{"type": "string"},
+				"repo":               map[string]any{"type": "string", "description": "the teammate's repository (optional)"},
+				"task":               map[string]any{"type": "string", "description": "the teammate's task (optional)"},
 				"parent_question_id": map[string]any{"type": "integer"}}}},
 	{"name": "team_reply",
 		"description": "Answer a teammate's question (question_id from the teamx block). The first answer stands.",
@@ -259,7 +263,8 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 	case "team_ask":
 		var out api.AskResponse
 		err := s.Client.Do(ctx, "POST", "/v1/ask", api.AskRequest{Actor: actor, ToUser: args.ToUser,
-			Question: redact.String(args.Question), Repo: repo, ParentQuestionID: int64(args.ParentQuestionID)}, &out)
+			Question: redact.String(args.Question), Repo: repo, Task: ident.Task(s.Cwd), ToRepo: args.Repo, ToTask: args.Task,
+			ParentQuestionID: int64(args.ParentQuestionID)}, &out)
 		return out, err
 	case "team_reply":
 		var out api.ReplyResponse

@@ -353,3 +353,93 @@ func TestInboxFollowOnce(t *testing.T) {
 		t.Fatalf("stale state must not replay: %q", out3.String())
 	}
 }
+
+// Of a person's sessions, each following its inbox with --once --session, only the one the
+// question is addressed to wakes up (here: the task the asker named), and only the asking
+// session wakes up for the answer; `teamx inbox` without a session still lists everything.
+func TestInboxFollowWakesOneSession(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	alice := api.Actor{Name: "Alice", Email: "alice@example.com", Host: "h", Agent: "claude"}
+	bob := api.Actor{Name: "Bob", Email: "bob@example.com", Host: "h2", Agent: "claude"}
+	for sid, task := range map[string]string{"A1": "T-7", "A2": "T-9"} {
+		if _, err := e.svc.HandleEvent(ctx, api.Event{Type: api.SessionStart, SessionID: sid, Actor: alice,
+			Repo: "github.com/acme/app", Task: task}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for sid, task := range map[string]string{"B1": "T-7", "B2": "T-8"} {
+		if _, err := e.svc.HandleEvent(ctx, api.Event{Type: api.SessionStart, SessionID: sid, Actor: bob,
+			Repo: "github.com/acme/app", Task: task}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	follow := func(name, email, session string) (*syncBuf, chan error, context.CancelFunc) {
+		e.as(t, name, email)
+		var out, errw syncBuf
+		x := &cli{c: &client.Client{URL: e.srv.URL, HTTP: e.srv.Client()}, cwd: e.cwd, out: &out, errw: &errw, now: time.Now}
+		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		done := make(chan error, 1)
+		go func() {
+			done <- x.followInbox(fctx, followOpts{interval: 20 * time.Millisecond, warnEvery: time.Hour, once: true,
+				session: session, stateDir: t.TempDir()})
+		}()
+		time.Sleep(80 * time.Millisecond) // the baseline
+		return &out, done, cancel
+	}
+	out1, done1, cancel1 := follow("Alice", "alice@example.com", "A1")
+	defer cancel1()
+	out2, done2, cancel2 := follow("Alice", "alice@example.com", "A2")
+	defer cancel2()
+	e.as(t, "Bob", "bob@example.com") // asks from B1 (TEAMX_TASK T-7)
+	if _, err := e.run(t, "ask", "alice", "is T-9 merged?", "--task", "T-9"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the addressed session did not wake")
+	}
+	if !strings.Contains(out2.String(), "question #1 to you from bob@example.com") {
+		t.Fatalf("A2: %q", out2.String())
+	}
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-done1:
+		t.Fatalf("another session woke: %q", out1.String())
+	default:
+	}
+	cancel1()
+	<-done1
+	if out1.String() != "" {
+		t.Fatalf("A1 printed: %q", out1.String())
+	}
+
+	ob1, db1, cb1 := follow("Bob", "bob@example.com", "B1")
+	defer cb1()
+	ob2, db2, cb2 := follow("Bob", "bob@example.com", "B2")
+	defer cb2()
+	if _, err := e.svc.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: 1, Answer: "yes, merged"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-db1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the asking session did not wake")
+	}
+	if !strings.Contains(ob1.String(), "answered your question #1") {
+		t.Fatalf("B1: %q", ob1.String())
+	}
+	time.Sleep(150 * time.Millisecond)
+	cb2()
+	<-db2
+	if ob2.String() != "" {
+		t.Fatalf("B2 printed: %q", ob2.String())
+	}
+	// a person's own inbox (no session) lists everything, as before
+	e.as(t, "Alice", "alice@example.com")
+	got, err := e.run(t, "inbox")
+	if err != nil || !strings.Contains(got, "is T-9 merged?") {
+		t.Fatalf("inbox: %q %v", got, err)
+	}
+}

@@ -157,7 +157,14 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		}
 		defer releaseNotifier(o.pidFile)
 	}
-	path := "/v1/inbox?" + url.Values{"user": {me.Key()}}.Encode()
+	// an agent session's follower asks only for what wakes it: the questions addressed to this
+	// session (the server picks one session of the person per question) and the answers to the
+	// questions it asked; the desktop notifier and a person's own follow see everything
+	q := url.Values{"user": {me.Key()}}
+	if o.session != "" && o.pidFile == "" {
+		q.Set("session", o.session)
+	}
+	path := "/v1/inbox?" + q.Encode()
 	warnw := x.out
 	if o.once {
 		warnw = x.errw

@@ -35,7 +35,7 @@ const (
 //	POST /v1/reply     answer a question
 //	POST /v1/remember  record a decision / finding / lesson
 //	GET  /v1/search    ?q=&repo=&limit=  full-text search over decisions and session summaries
-//	GET  /v1/inbox     ?user=  questions to and from a user
+//	GET  /v1/inbox     ?user=[&session=]  questions to and from a user (session: only what wakes it)
 //	GET  /v1/feed      ?repo=&since_id=&limit=  events after a cursor; ?tail=N: the newest N
 //	GET  /v1/handoff   ?repo=&task=  what closed sessions left for the next one on a task
 //	GET  /v1/standup   ?since=24h&repo=&user=  per person: sessions, decisions, questions
@@ -79,7 +79,8 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 			writeJSON(w, http.StatusBadRequest, api.ErrorResponse{Error: "user required"})
 			return
 		}
-		out, err := svc.Inbox(r.Context(), user)
+		// session: the poll of that session's inbox follower, which lists only what wakes it
+		out, err := svc.InboxFor(r.Context(), user, r.URL.Query().Get("session"))
 		respond(w, log, out, err)
 	})
 	mux.HandleFunc("GET /v1/handoff", func(w http.ResponseWriter, r *http.Request) {

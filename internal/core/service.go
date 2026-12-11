@@ -706,7 +706,7 @@ func (s *Service) sessionEnd(ctx context.Context, tx pgx.Tx, ev *api.Event) (api
 	if err != nil || x == nil {
 		return api.EventResponse{}, err
 	}
-	if _, err := tx.Exec(ctx, "UPDATE sessions SET status='ended', ended_at=now() WHERE id=$1", x.ID); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE sessions SET status='ended', ended_at=now(), follow_at=NULL WHERE id=$1", x.ID); err != nil {
 		return api.EventResponse{}, err
 	}
 	if ev.Transcript != "" {
@@ -1467,9 +1467,31 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		if err := s.touchPerson(ctx, tx, r.Actor); err != nil {
 			return err
 		}
+		// the asking session (its answer wakes only it) and the recipient's session the question
+		// wakes (see target.go)
+		task := targetTask(clip(r.Task, 200))
+		toRepo, toTask := clip(strings.TrimSpace(r.ToRepo), 200), targetTask(clip(r.ToTask, 200))
+		if toRepo == "" && toTask == "" {
+			toRepo, toTask = repo, task
+		}
+		fromSession, err := ownedSession(ctx, tx, from, clip(r.SessionID, 128))
+		if err != nil {
+			return err
+		}
+		if fromSession == "" {
+			if fromSession, err = s.pickSession(ctx, tx, from, repo, task); err != nil {
+				return err
+			}
+		}
+		target, err := s.pickSession(ctx, tx, to, toRepo, toTask)
+		if err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO inbox(from_user,from_name,to_user,to_name,repo,question,question_hash,
-			auto_answer,auto_sources,expires_at,hops,parent_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-			from, r.Actor.Display(), to, toName, repo, question, qhash, answer, kj, expires, hops, parent).Scan(&qid); err != nil {
+			auto_answer,auto_sources,expires_at,hops,parent_id,task,to_repo,to_task,from_session,target_session)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,'')) RETURNING id`,
+			from, r.Actor.Display(), to, toName, repo, question, qhash, answer, kj, expires, hops, parent,
+			task, toRepo, toTask, fromSession, target).Scan(&qid); err != nil {
 			return err
 		}
 		if _, err := s.addEvent(ctx, tx, "", from, r.Actor.Display(), repo, "", "question",
@@ -1552,26 +1574,57 @@ type InboxItem struct {
 	AnsweredAt *time.Time `json:"answered_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	Hops       int        `json:"hops"`
+	// TargetSession: the recipient's session the question wakes; FromSession: the asking
+	// session, which its answer wakes (see target.go).
+	TargetSession string `json:"target_session,omitempty"`
+	FromSession   string `json:"from_session,omitempty"`
 }
 
-// Inbox lists questions to and from a user (read-only: nothing is marked delivered).
+// Inbox lists questions to and from a user (nothing is marked delivered).
 func (s *Service) Inbox(ctx context.Context, user string) (map[string][]InboxItem, error) {
+	return s.InboxFor(ctx, user, "")
+}
+
+// InboxFor lists questions to and from a user; nothing is marked delivered. It first addresses
+// the user's open questions to their sessions (see retarget). With session (the poll of that
+// session's inbox follower) the poll is recorded and only what wakes this session is listed:
+// questions addressed to it and the user's questions it asked; without, everything.
+func (s *Service) InboxFor(ctx context.Context, user, session string) (map[string][]InboxItem, error) {
 	user, err := s.canonKey(ctx, s.pool, strings.ToLower(strings.TrimSpace(user)))
 	if err != nil {
 		return nil, err
 	}
+	session = clip(strings.TrimSpace(session), 128)
+	if session != "" {
+		if err := s.followPoll(ctx, s.pool, user, session); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.retarget(ctx, s.pool, user); err != nil {
+		return nil, err
+	}
 	out := map[string][]InboxItem{}
 	for name, col := range map[string]string{"to_me": "to_user", "from_me": "from_user"} {
+		where, args := col+"=$1", []any{user}
+		if session != "" {
+			if name == "to_me" {
+				where += " AND target_session=$2"
+			} else {
+				where += " AND from_session=$2"
+			}
+			args = append(args, session)
+		}
 		rows, err := s.pool.Query(ctx, `SELECT id, ts, from_user, to_user, repo, question, auto_answer,
 			CASE WHEN status IN ('pending','delivered') AND expires_at < now() THEN 'expired' ELSE status END,
-			answer, answered_at, expires_at, hops FROM inbox WHERE `+col+`=$1 ORDER BY id DESC LIMIT 20`, user)
+			answer, answered_at, expires_at, hops, COALESCE(target_session,''), from_session
+			FROM inbox WHERE `+where+` ORDER BY id DESC LIMIT 20`, args...)
 		if err != nil {
 			return nil, err
 		}
 		items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (InboxItem, error) {
 			var x InboxItem
 			err := r.Scan(&x.ID, &x.TS, &x.From, &x.To, &x.Repo, &x.Question, &x.AutoAnswer, &x.Status, &x.Answer,
-				&x.AnsweredAt, &x.ExpiresAt, &x.Hops)
+				&x.AnsweredAt, &x.ExpiresAt, &x.Hops, &x.TargetSession, &x.FromSession)
 			return x, err
 		})
 		if err != nil {

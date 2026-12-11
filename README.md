@@ -234,7 +234,7 @@ the repository from the current directory, exactly as for the hooks; every comma
 | Command | What it does |
 |---|---|
 | `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
-| `teamx ask <name> <question…>` | asks a teammate: an answer from their stored context at once, their live answer later |
+| `teamx ask <name> <question…> [--repo R] [--task T]` | asks a teammate: an answer from their stored context at once, their live answer later; `--repo`/`--task` name their session to wake |
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
 | `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question |
 | `teamx quiet on\|off\|status [--session ID \| --global]` | quiet mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
@@ -254,6 +254,12 @@ changed, a status) the agent answers itself with `team_reply` and shows you the 
 answer; a question asking for a decision, an agreement or an opinion it only shows you. Then it
 starts the command again. An idle session costs no turns, and what arrives during a restart is
 still reported. Codex cannot be woken this way and shows questions on the next prompt.
+
+**Which session wakes up.** With several sessions open, a question wakes only one: the one on the
+same repository and task as the question (the asker's, or the ones given with `teamx ask --repo
+--task` / `team_ask`), else on the same repository, else the most recently active one; if it closes
+or goes quiet, the next one takes over. An answer wakes only the session that asked. The teamx
+block still shows the question in every session; `teamx inbox` without `--session` lists everything.
 
 **Desktop notifications.** Every `teamx inbox --follow` shows a new question or answer once as a
 desktop notification (`notify-send` on Linux, `osascript` on macOS, a PowerShell toast or `msg`

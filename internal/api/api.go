@@ -122,6 +122,14 @@ type AskRequest struct {
 	ToUser   string `json:"to_user"`
 	Question string `json:"question"`
 	Repo     string `json:"repo,omitempty"`
+	// Task is the asker's task; SessionID the asking session, when the client knows it (else the
+	// server takes the asker's session that best fits Repo and Task). The answer wakes only it.
+	Task      string `json:"task,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	// ToRepo and ToTask name the teammate's repository and task when the asker knows which of
+	// their sessions should take the question; empty: the asker's Repo and Task.
+	ToRepo string `json:"to_repo,omitempty"`
+	ToTask string `json:"to_task,omitempty"`
 	// ParentQuestionID links a question asked while answering another one (loop protection).
 	ParentQuestionID int64 `json:"parent_question_id,omitempty"`
 }
