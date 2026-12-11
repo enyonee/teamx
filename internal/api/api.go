@@ -159,6 +159,9 @@ type ReplyRequest struct {
 	Actor      Actor  `json:"actor"`
 	QuestionID int64  `json:"question_id"`
 	Answer     string `json:"answer"`
+	// SessionID is the answering session, when the client knows it (the answer event is
+	// recorded as its).
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // ReplyResponse confirms a reply. The first answer stands: AlreadyAnswered is true when the

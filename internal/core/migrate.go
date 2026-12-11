@@ -462,6 +462,26 @@ END $f$;
 DROP TRIGGER IF EXISTS inbox_notify ON inbox;
 CREATE TRIGGER inbox_notify AFTER INSERT OR UPDATE ON inbox FOR EACH ROW EXECUTE FUNCTION teamx_notify_inbox();
 `},
+	{12, "fallback delivery: sessions whose teamx block showed a question; an answer readdressed to a follower notifies", `
+-- the recipient's sessions whose teamx block has shown the question (while no session of theirs
+-- follows the inbox, every live one shows it once; see inboxLines)
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS shown_in text[] NOT NULL DEFAULT '{}';
+CREATE OR REPLACE FUNCTION teamx_notify_inbox() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  -- a new question, its answer, a new addressee session, or an answer readdressed to another
+  -- asking session (see target.go); not delivery marks or expiry
+  IF TG_OP = 'UPDATE' AND NEW.answer IS NOT DISTINCT FROM OLD.answer
+     AND NEW.target_session IS NOT DISTINCT FROM OLD.target_session
+     AND NEW.from_session IS NOT DISTINCT FROM OLD.from_session THEN
+    RETURN NULL;
+  END IF;
+  PERFORM pg_notify('teamx_' || TG_TABLE_SCHEMA, json_build_object('t', 'i', 'id', NEW.id,
+    'to', COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key = NEW.to_user), NEW.to_user),
+    'from', COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key = NEW.from_user), NEW.from_user),
+    'ts', COALESCE(NEW.target_session, ''), 'fs', NEW.from_session)::text);
+  RETURN NULL;
+END $f$;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

@@ -108,6 +108,15 @@ type SessionHinter interface {
 	SessionHint(source, exe, session string) string
 }
 
+// EnvSessioner is implemented by adapters whose agent names its session in the environment of
+// the processes it starts, the MCP server included (Claude Code: CLAUDE_CODE_SESSION_ID; Hermes:
+// HERMES_SESSION_ID where set). EnvSession returns it as teamx records the session, or "". It
+// is the session the process was started for: a later new conversation in the same agent
+// process is found by the hooks instead (hook.AgentSession).
+type EnvSessioner interface {
+	EnvSession() string
+}
+
 // Deferrer is implemented by adapters whose agent gives some hooks too little time to talk to
 // the server (Codex kills SessionEnd hooks after 1–3 s). For those events the runner writes
 // the event to the local spool and delivers it from a detached background process.

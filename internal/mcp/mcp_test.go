@@ -22,7 +22,11 @@ import (
 func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "teamx-mcp-")
 	os.Setenv("TEAMX_CONFIG", filepath.Join(dir, "config.json"))
+	os.Setenv("TEAMX_STATE_DIR", filepath.Join(dir, "state"))
 	os.Unsetenv("TEAMX_PRIVATE")
+	// the agent running the tests may name its own session
+	os.Unsetenv("CLAUDE_CODE_SESSION_ID")
+	os.Unsetenv("HERMES_SESSION_ID")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

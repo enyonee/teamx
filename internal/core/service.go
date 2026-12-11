@@ -901,7 +901,7 @@ func (s *Service) digest(ctx context.Context, tx pgx.Tx, x *session) (string, st
 		teamRules + " " + inboxRule}
 	// questions to me and outcomes of my questions are capped in count and length and are
 	// counted against the bound; the rest of the digest gets what is left (at least 400)
-	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, true, s.cfg.DigestChars-len(strings.Join(foot, "\n"))-digestBodyMin)
+	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, x.ID, true, s.cfg.DigestChars-len(strings.Join(foot, "\n"))-digestBodyMin)
 	if err != nil {
 		return "", "", err
 	}
@@ -1001,22 +1001,34 @@ func inboxNotice(qs, outs []inboxItem) string {
 // a closing line counts what was left out and points to team_inbox for the full text. One UPDATE expires overdue questions, claims fresh questions and unseen outcomes; a
 // concurrent claim of the same row re-checks the WHERE clause after the row lock, so two
 // parallel sessions of one user never both receive the same item.
-func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user string, all bool, budget int) ([]string, string, error) {
+//
+// Fallback while no session of user follows the inbox (nothing wakes on a question): a
+// question already delivered to another session is shown once more in the block of every
+// session that has not shown it yet (inbox.shown_in), until it is answered or expires.
+func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session string, all bool, budget int) ([]string, string, error) {
 	type q = inboxItem
+	follower, err := s.anyFollower(ctx, tx, user)
+	if err != nil {
+		return nil, "", err
+	}
 	rows, err := tx.Query(ctx, `UPDATE inbox SET
 		  status = CASE WHEN status IN ('pending','delivered') AND expires_at < now() THEN 'expired'
 		                WHEN status = 'pending' AND to_user = $1 THEN 'delivered' ELSE status END,
 		  delivered_at = CASE WHEN status = 'pending' AND to_user = $1 AND expires_at >= now() THEN now()
 		                ELSE delivered_at END,
 		  outcome_seen = CASE WHEN from_user = $1 AND (status IN ('answered','expired') OR expires_at < now()) THEN true
-		                ELSE outcome_seen END
+		                ELSE outcome_seen END,
+		  shown_in = CASE WHEN to_user = $1 AND $2 <> '' AND status IN ('pending','delivered') AND expires_at >= now()
+		                AND NOT $2 = ANY(shown_in) THEN shown_in || $2::text ELSE shown_in END
 		WHERE (to_user = $1 AND status = 'pending')
+		   OR (to_user = $1 AND status = 'delivered' AND expires_at >= now() AND $2 <> '' AND NOT $3
+		       AND NOT $2 = ANY(shown_in))
 		   OR (to_user = $1 AND status IN ('pending','delivered') AND expires_at < now())
 		   OR (from_user = $1 AND status IN ('pending','delivered') AND expires_at < now())
 		   OR (from_user = $1 AND NOT outcome_seen AND status IN ('answered','expired'))
 		RETURNING id,
 		  CASE WHEN to_user = $1 THEN from_name || ' (' || from_user || ')' ELSE to_name || ' (' || to_user || ')' END,
-		  question, COALESCE(answer,''), status, hops, to_user = $1`, user)
+		  question, COALESCE(answer,''), status, hops, to_user = $1`, user, session, follower)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1040,6 +1052,14 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user string, all bo
 	notice := inboxNotice(qs, outs)
 	qTotal := len(qs)
 	if all {
+		// the session start lists every open question: none of them is shown again on a prompt
+		if session != "" {
+			if _, err := tx.Exec(ctx, `UPDATE inbox SET shown_in = shown_in || $2::text WHERE to_user=$1
+				AND status IN ('pending','delivered') AND expires_at >= now() AND NOT $2 = ANY(shown_in)`,
+				user, session); err != nil {
+				return nil, "", err
+			}
+		}
 		rows, err := tx.Query(ctx, `SELECT id, from_name || ' (' || from_user || ')', question, '', status, hops, true,
 			count(*) OVER () FROM inbox WHERE to_user=$1 AND status IN ('pending','delivered') ORDER BY id DESC LIMIT $2`,
 			user, inboxShown)
@@ -1200,7 +1220,7 @@ func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session) (string, s
 		}
 		lines = append(lines, overlapLines(ovs)...)
 	}
-	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, false, s.cfg.DigestChars)
+	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, x.ID, false, s.cfg.DigestChars)
 	if err != nil {
 		return "", "", err
 	}
@@ -1275,8 +1295,12 @@ func (s *Service) Remember(ctx context.Context, r api.RememberRequest) (api.Reme
 		if err := s.canon(ctx, tx, &r.Actor, false); err != nil {
 			return err
 		}
-		var err error
-		out, err = s.remember(ctx, tx, r.Actor, clip(r.Repo, 200), clip(r.Task, 200), clip(r.SessionID, 128), r.Kind, r.Text)
+		// a session the client names is recorded only when it is the actor's
+		sid, err := ownedSession(ctx, tx, r.Actor.Key(), clip(r.SessionID, 128))
+		if err != nil {
+			return err
+		}
+		out, err = s.remember(ctx, tx, r.Actor, clip(r.Repo, 200), clip(r.Task, 200), sid, r.Kind, r.Text)
 		if err != nil {
 			return err
 		}
@@ -1555,7 +1579,7 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 			task, toRepo, toTask, fromSession, target).Scan(&qid); err != nil {
 			return err
 		}
-		if _, err := s.addEvent(ctx, tx, "", from, r.Actor.Display(), repo, "", "question",
+		if _, err := s.addEvent(ctx, tx, fromSession, from, r.Actor.Display(), repo, "", "question",
 			fmt.Sprintf("#%d %s -> %s: %s", qid, r.Actor.Display(), toName, question), nil); err != nil {
 			return err
 		}
@@ -1609,7 +1633,19 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 			WHERE id=$1`, r.QuestionID, answer); err != nil {
 			return err
 		}
-		if _, err := s.addEvent(ctx, tx, "", to, toName, repo, "", "answer",
+		// the answer wakes the asking session, or a follower of the asker (see target.go)
+		asker, err := s.canonKey(ctx, tx, from)
+		if err != nil {
+			return err
+		}
+		if err := s.readdressAnswers(ctx, tx, asker, r.QuestionID); err != nil {
+			return err
+		}
+		sid, err := ownedSession(ctx, tx, to, clip(strings.TrimSpace(r.SessionID), 128))
+		if err != nil {
+			return err
+		}
+		if _, err := s.addEvent(ctx, tx, sid, to, toName, repo, "", "answer",
 			fmt.Sprintf("#%d %s -> %s: %s", r.QuestionID, toName, fromName, answer), nil); err != nil {
 			return err
 		}

@@ -40,6 +40,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("TEAMX_CONFIG", filepath.Join(dir, "config.json")) // never the user's own config
 	os.Setenv("TEAMX_STATE_DIR", filepath.Join(dir, "state"))    // nor its state
 	os.Unsetenv("TEAMX_PRIVATE")
+	os.Unsetenv("CLAUDE_PROJECT_DIR") // the agent running the tests sets its own
 	os.Unsetenv("TEAMX_QUIET")
 	spool.StartFlusher = func() error { flushers++; return nil }
 	hook.StartNotifier = func() error { notifiers.Add(1); return nil }

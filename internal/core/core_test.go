@@ -249,11 +249,17 @@ func TestLazySessionAndTaskNotification(t *testing.T) {
 	}
 }
 
+// While a session of the recipient follows the inbox (its follower wakes on the question), two
+// parallel prompts of other sessions show a question once between them.
 func TestParallelSessionsGetQuestionOnce(t *testing.T) {
 	s := newSvc(t, core.Config{})
 	ev(t, s, api.SessionStart, "a1", alice, nil)
 	ev(t, s, api.SessionStart, "a2", alice, nil)
+	ev(t, s, api.SessionStart, "af", alice, nil)
 	ev(t, s, api.SessionStart, "b1", bob, nil)
+	if _, err := s.InboxFor(ctx, "alice@example.com", "af"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "status of the migration?"}); err != nil {
 		t.Fatal(err)
 	}
@@ -445,6 +451,10 @@ func TestInboxNoticeOnce(t *testing.T) {
 	}
 	if r := ev(t, s, api.Prompt, "a1", alice, func(e *api.Event) { e.Text = "y" }); r.Notice != "" {
 		t.Fatalf("repeated: %q", r.Notice)
+	}
+	// a1 follows the inbox: the question is not shown again in another session's block
+	if _, err := s.InboxFor(ctx, "alice@example.com", "a1"); err != nil {
+		t.Fatal(err)
 	}
 	r = ev(t, s, api.SessionStart, "a2", alice, nil)
 	if r.Notice != "" || !strings.Contains(r.Context, "which flag") || !strings.Contains(r.Context, "show them to your operator") {

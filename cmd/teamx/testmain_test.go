@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "teamx-cmd-")
 	os.Setenv("TEAMX_STATE_DIR", filepath.Join(dir, "state"))
 	os.Unsetenv("TEAMX_QUIET")
+	os.Unsetenv("CLAUDE_PROJECT_DIR") // the agent running the tests sets its own
 	os.Unsetenv("TEAMX_NOTIFY")
 	desktop = fakeDesktop
 	code := m.Run()

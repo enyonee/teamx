@@ -249,6 +249,12 @@ func SessionID(id string) string {
 	return m[3] + "_" + m[1] + "_" + m[2]
 }
 
+// EnvSession implements adapter.EnvSessioner: Hermes sets HERMES_SESSION_ID for what runs on
+// a session's turn.
+func (Adapter) EnvSession() string {
+	return SessionID(strings.TrimSpace(os.Getenv("HERMES_SESSION_ID")))
+}
+
 // SessionHint implements adapter.SessionHinter. A Hermes agent can be woken by a background
 // command of its terminal tool: with notify on completion it gets the command's output when the
 // command exits, and `inbox --follow --once` exits with the first teammate's message. (A

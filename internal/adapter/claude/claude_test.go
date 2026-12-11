@@ -13,6 +13,7 @@ import (
 )
 
 func TestParse(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	a := Adapter{}
 	cases := []struct {
 		native, input string
@@ -255,4 +256,32 @@ func absBin(p string) string {
 		return "C:" + filepath.FromSlash(p)
 	}
 	return p
+}
+
+// The session's directory is Claude Code's project directory, not the shell's current one
+// (production: a session started in the home directory that looked into a worktree was
+// recorded with that worktree's repository and branch).
+func TestParseProjectDir(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	in := []byte(`{"session_id":"s1","cwd":"/elsewhere/worktree","prompt":"x"}`)
+	for _, native := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+		if e, err := (Adapter{}).Parse(native, in); err != nil || e.Cwd != root {
+			t.Fatalf("%s: %+v %v", native, e, err)
+		}
+	}
+	// the edit check resolves the tool's paths against the shell's directory
+	if _, cwd, _, _ := (Adapter{}).PreEdit("PreToolUse", []byte(`{"session_id":"s1","cwd":"/elsewhere/worktree","tool_input":{"file_path":"a.go"}}`)); cwd != "/elsewhere/worktree" {
+		t.Fatalf("pre-edit cwd %q", cwd)
+	}
+	for _, bad := range []string{"relative/dir", root + "/missing"} {
+		t.Setenv("CLAUDE_PROJECT_DIR", bad)
+		if e, _ := (Adapter{}).Parse("UserPromptSubmit", in); e.Cwd != "/elsewhere/worktree" {
+			t.Fatalf("%q: cwd %q", bad, e.Cwd)
+		}
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", " cd74bc31 ")
+	if got := (Adapter{}).EnvSession(); got != "cd74bc31" {
+		t.Fatalf("env session %q", got)
+	}
 }

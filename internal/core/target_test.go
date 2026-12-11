@@ -86,6 +86,10 @@ func TestQuestionWakesOneSession(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE sessions SET kind='cron' WHERE id='acron'`); err != nil {
 		t.Fatal(err)
 	}
+	// every session follows the inbox (the polls below would make each a follower in turn)
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET follow_at=now() WHERE user_key='alice@example.com'`); err != nil {
+		t.Fatal(err)
+	}
 
 	sameTask := askQ(t, s, api.AskRequest{Question: "q same task", Repo: repo, Task: "feat-x"})
 	sameRepo := askQ(t, s, api.AskRequest{Question: "q same repo", Repo: repo, Task: "feat-z"})
@@ -174,6 +178,10 @@ func TestAnswerWakesAskingSession(t *testing.T) {
 	q1 := askQ(t, s, api.AskRequest{Question: "from b1", Repo: repo, Task: "feat-x"})
 	q2 := askQ(t, s, api.AskRequest{Question: "from b2", Repo: repo, Task: "feat-x", SessionID: "b2"})
 	q3 := askQ(t, s, api.AskRequest{Question: "foreign session", Repo: repo, Task: "feat-y", SessionID: "a1"})
+	// both asking sessions follow the inbox (else an answer goes to a session that does)
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET follow_at=now() WHERE user_key='bob@example.com'`); err != nil {
+		t.Fatal(err)
+	}
 	for _, q := range []int64{q1, q2, q3} {
 		if _, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: q, Answer: "done"}); err != nil {
 			t.Fatal(err)

@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/privacy"
+	"github.com/enyonee/teamx/internal/proc"
 	"github.com/enyonee/teamx/internal/spool"
 )
 
@@ -124,6 +126,31 @@ type RecentSession struct {
 	Agent   string    `json:"agent"`
 	Cwd     string    `json:"cwd"`
 	Seen    time.Time `json:"seen"`
+	// PIDs: the processes above the hook, its parent first (one of them is the agent's)
+	PIDs []int `json:"pids,omitempty"`
+}
+
+// hookAncestors bounds how many processes above a hook are recorded: the agent runs the hook
+// directly or through a shell.
+const hookAncestors = 4
+
+// AgentSession returns the session of agent whose hook ran most recently under process pid (the
+// agent's process: the MCP server's parent), or "" when no hook of agent ran under it. The MCP
+// server cannot see which session calls it; the agent's hooks can, and run under the same
+// process. An agent process with several sessions at once (a gateway) gets the latest active.
+//
+// The hooks of the agent itself run right under it, directly or through a shell; an agent
+// started inside it (a `claude -p` run by its shell tool) has it further up and does not count.
+func AgentSession(agent string, pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	for _, s := range RecentSessions() { // the latest first
+		if i := slices.Index(s.PIDs, pid); s.Agent == agent && i >= 0 && i <= 1 {
+			return s.Session
+		}
+	}
+	return ""
 }
 
 func sessionsPath() string { return filepath.Join(spool.StateDir(), "sessions.json") }
@@ -138,18 +165,28 @@ func RecentSessions() []RecentSession {
 
 // rememberSession records that a hook of agent ran for session in cwd; at most once a minute
 // per session, so busy sessions do not rewrite the file on every tool call.
+//
+// It also records the processes above the hook (see AgentSession). The file is rewritten when
+// another session of the same agent process was seen later (a new conversation in the same
+// process), so the latest session of a process is always first.
 func rememberSession(agent, session, cwd string) {
 	if session == "" {
 		return
 	}
 	list := RecentSessions()
 	now := time.Now().UTC()
+	pids := proc.Ancestors(hookAncestors)
 	for _, s := range list {
-		if s.Session == session && s.Agent == agent && s.Cwd == cwd && now.Sub(s.Seen) < time.Minute {
+		if s.Agent != agent || !slices.ContainsFunc(s.PIDs, func(p int) bool { return slices.Contains(pids, p) }) {
+			continue
+		}
+		// the latest session seen under these processes
+		if s.Session == session && s.Cwd == cwd && now.Sub(s.Seen) < time.Minute {
 			return
 		}
+		break
 	}
-	out := []RecentSession{{Session: session, Agent: agent, Cwd: cwd, Seen: now}}
+	out := []RecentSession{{Session: session, Agent: agent, Cwd: cwd, Seen: now, PIDs: pids}}
 	for _, s := range list {
 		if s.Session == session || now.Sub(s.Seen) > stateKeep || len(out) >= sessionsKeep {
 			continue

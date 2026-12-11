@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/enyonee/teamx/internal/adapter"
@@ -64,13 +65,31 @@ type hookInput struct {
 	} `json:"tool_input"`
 }
 
+// EnvSession implements adapter.EnvSessioner: Claude Code names the session in
+// CLAUDE_CODE_SESSION_ID for the processes it starts.
+func (Adapter) EnvSession() string { return strings.TrimSpace(os.Getenv("CLAUDE_CODE_SESSION_ID")) }
+
+// SessionCwd is the directory a session works in: Claude Code's project directory
+// (CLAUDE_PROJECT_DIR, where the session was started), else the hook's cwd. The hook's cwd is
+// the shell's current directory, which follows every `cd` of the Bash tool, so a session started
+// in one place and looking into another repository would otherwise be recorded with that
+// repository and its branch.
+func SessionCwd(cwd string) string {
+	if d := strings.TrimSpace(os.Getenv("CLAUDE_PROJECT_DIR")); d != "" && filepath.IsAbs(d) {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			return d
+		}
+	}
+	return cwd
+}
+
 // Parse implements adapter.Adapter.
 func (Adapter) Parse(native string, input []byte) (*api.Event, error) {
 	var in hookInput
 	if err := json.Unmarshal(input, &in); err != nil {
 		return nil, fmt.Errorf("hook input: %w", err)
 	}
-	ev := &api.Event{SessionID: in.SessionID, Cwd: in.Cwd}
+	ev := &api.Event{SessionID: in.SessionID, Cwd: SessionCwd(in.Cwd)}
 	switch native {
 	case "SessionStart":
 		ev.Type, ev.Source = api.SessionStart, in.Source

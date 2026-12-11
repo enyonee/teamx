@@ -10,13 +10,16 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 
+	"github.com/enyonee/teamx/internal/adapter"
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
+	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
 )
 
@@ -97,6 +100,34 @@ type Server struct {
 	Client *client.Client
 	Cwd    string
 	Agent  string
+	// Session returns the agent session that calls the tools, or "" when it cannot be told
+	// (nil: AgentSession). It is asked on every call: the agent may start a new conversation.
+	Session func() string
+}
+
+// AgentSession is the session of agent that started this MCP server, or "". MCP does not
+// name the calling session, so it is found by the process: the agent's hooks record the
+// sessions they ran for with the processes above them (hook.AgentSession), and this server is
+// a child of the same agent process; the latest session seen under the parent is the caller.
+// Without such a record (hooks not installed, a platform where the parent cannot be read) the
+// agent's own variable is used when it sets one (adapter.EnvSessioner).
+func AgentSession(agent string) string {
+	if id := hook.AgentSession(agent, os.Getppid()); id != "" {
+		return id
+	}
+	if a, err := adapter.Get(agent); err == nil {
+		if e, ok := a.(adapter.EnvSessioner); ok {
+			return e.EnvSession()
+		}
+	}
+	return ""
+}
+
+func (s *Server) session() string {
+	if s.Session != nil {
+		return s.Session()
+	}
+	return AgentSession(s.Agent)
 }
 
 type request struct {
@@ -213,9 +244,19 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 	defer cancel()
 	actor := ident.Actor(s.Cwd, s.Agent)
 	repo := ident.Repo(s.Cwd)
+	// the calling session, for the tools that write: the answer to a question wakes it (the
+	// server falls back to its own choice when it is "" or unknown)
+	var session string
+	if writes[name] {
+		session = s.session()
+	}
 	// a private session reads and shares nothing: tools that write are refused with the reason
 	if writes[name] {
-		if why := hook.WhyHere(s.Cwd, repo); why != "" {
+		why := hook.WhyHere(s.Cwd, repo)
+		if why == "" && session != "" && privacy.SessionOn(session) {
+			why = "teamx private on for session " + session
+		}
+		if why != "" {
 			return nil, fmt.Errorf("%s is off: this session is private (%s); nothing is sent to the team. "+
 				"Reading (team_now, team_search, team_inbox) works; to share, work in a non-private session", name, why)
 		}
@@ -263,13 +304,14 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 	case "team_ask":
 		var out api.AskResponse
 		err := s.Client.Do(ctx, "POST", "/v1/ask", api.AskRequest{Actor: actor, ToUser: args.ToUser,
-			Question: redact.String(args.Question), Repo: repo, Task: ident.Task(s.Cwd), ToRepo: args.Repo, ToTask: args.Task,
+			Question: redact.String(args.Question), Repo: repo, Task: ident.Task(s.Cwd), SessionID: session,
+			ToRepo: args.Repo, ToTask: args.Task,
 			ParentQuestionID: int64(args.ParentQuestionID)}, &out)
 		return out, err
 	case "team_reply":
 		var out api.ReplyResponse
 		err := s.Client.Do(ctx, "POST", "/v1/reply", api.ReplyRequest{Actor: actor,
-			QuestionID: int64(args.QuestionID), Answer: redact.String(args.Answer)}, &out)
+			QuestionID: int64(args.QuestionID), Answer: redact.String(args.Answer), SessionID: session}, &out)
 		return out, err
 	case "team_inbox":
 		var out map[string]any
@@ -277,7 +319,7 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 	case "team_remember":
 		var out api.RememberResponse
 		err := s.Client.Do(ctx, "POST", "/v1/remember", api.RememberRequest{Actor: actor, Repo: repo,
-			Task: ident.Task(s.Cwd), Kind: args.Kind, Text: redact.String(args.Text)}, &out)
+			Task: ident.Task(s.Cwd), SessionID: session, Kind: args.Kind, Text: redact.String(args.Text)}, &out)
 		return out, err
 	case "team_handoff":
 		task, r := args.Task, args.Repo

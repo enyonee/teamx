@@ -318,11 +318,22 @@ answer; a question asking for a decision, an agreement or an opinion it only sho
 starts the command again. An idle session costs no turns, and what arrives during a restart is
 still reported. Codex cannot be woken this way and shows questions on the next prompt.
 
-**Which session wakes up.** With several sessions open, a question wakes only one: the one on the
-same repository and task as the question (the asker's, or the ones given with `teamx ask --repo
---task` / `team_ask`), else on the same repository, else the most recently active one; if it closes
-or goes quiet, the next one takes over. An answer wakes only the session that asked. The teamx
-block still shows the question in every session; `teamx inbox` without `--session` lists everything.
+**Which session wakes up.** With several sessions open, a question wakes only one. Only a session
+whose inbox follower runs can be woken, so a following session comes first; among equals, the one on
+the same repository and task as the question (the asker's, or the ones given with `teamx ask --repo
+--task` / `team_ask`), else on the same repository, else the most recently active one. If it closes
+or goes quiet, or does not follow while another session does, the next one takes over. While no
+session of the person follows (e.g. an older client), nothing can be woken: the teamx block of every
+live session shows the question once until it is answered (the first answer stands). An answer wakes
+the session that asked; if that one does not follow and another session of the asker does, the
+answer goes to the following one. The MCP tools name the calling session: the hooks record which
+session ran under which agent process, and the MCP server, a child of the same agent, looks up its
+parent (Claude Code also names it in `CLAUDE_CODE_SESSION_ID`, Hermes in `HERMES_SESSION_ID`).
+`teamx inbox` without `--session` lists everything.
+
+A Claude Code session is recorded with the repository of its project directory
+(`CLAUDE_PROJECT_DIR`, where it was started), not of the directory its shell moved to; edits still
+count for the repositories of their files.
 
 **Desktop notifications.** Every `teamx inbox --follow` shows a new question or answer once as a
 desktop notification (`notify-send` on Linux, `osascript` on macOS, a PowerShell toast on
