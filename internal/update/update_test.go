@@ -226,7 +226,8 @@ func TestReplaceAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := os.Stat(exe)
-	if b, _ := os.ReadFile(exe); string(b) != "new" || checked != "new" || st.Mode().Perm()&0o100 == 0 {
+	// Windows has no executable bit
+	if b, _ := os.ReadFile(exe); string(b) != "new" || checked != "new" || (runtime.GOOS != "windows" && st.Mode().Perm()&0o100 == 0) {
 		t.Fatalf("after replace: %q (checked %q), mode %v", b, checked, st.Mode())
 	}
 	if es := entries(t, filepath.Dir(exe)); len(es) != 1 {
@@ -262,6 +263,11 @@ func TestReplaceWindowsRenamesRunningExe(t *testing.T) {
 
 func TestWritable(t *testing.T) {
 	home := t.TempDir()
+	// the long form of the path, as Writable resolves the home directory (Windows temp
+	// directories come in the short 8.3 form, e.g. RUNNER~1)
+	if r, err := filepath.EvalSymlinks(home); err == nil {
+		home = r
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	in := filepath.Join(home, ".local", "bin")
