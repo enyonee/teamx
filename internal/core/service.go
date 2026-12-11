@@ -1782,6 +1782,24 @@ func (s *Service) Feed(ctx context.Context, repo string, sinceID int64, limit in
 	return items, err
 }
 
+// FeedHidden reports whether events after the cursor sinceID have committed that Feed does
+// not list yet: an older write transaction somewhere in the cluster still runs (the horizon).
+// A catch-up that ended on such events waits and reads again, or it would lose them: their
+// notifications came before the reader subscribed.
+func (s *Service) FeedHidden(ctx context.Context, repo string, sinceID int64) (bool, error) {
+	sql := `SELECT EXISTS (SELECT 1 FROM events
+		WHERE (tx, id) > (COALESCE((SELECT e.tx FROM events e WHERE e.id <= $1 ORDER BY e.id DESC LIMIT 1), '0'::xid8), $1)
+		  AND tx >= pg_snapshot_xmin(pg_current_snapshot())`
+	args := []any{sinceID}
+	if repo != "" {
+		sql += " AND repo=$2"
+		args = append(args, repo)
+	}
+	var hidden bool
+	err := s.pool.QueryRow(ctx, sql+")", args...).Scan(&hidden)
+	return hidden, err
+}
+
 // Sweep expires overdue questions, closes idle sessions and forgets old client event ids,
 // touches and handoffs.
 func (s *Service) Sweep(ctx context.Context) error {

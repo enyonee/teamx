@@ -260,3 +260,33 @@ func TestPushRefusals(t *testing.T) {
 		t.Fatalf("no user: %d", resp.StatusCode)
 	}
 }
+
+// A feed catch-up that meets an event hidden by an older transaction elsewhere in the cluster
+// (the feed horizon) waits for it: its notification came before the watcher subscribed, so
+// nothing else would deliver it.
+func TestPushFeedCatchUpWaitsForHorizon(t *testing.T) {
+	pool := testpg.Pool(t)
+	a, _ := newTestServer(t, pool)
+	start(t, a.URL, "alice-h", wsAlice, "rh", "")
+	var last int64
+	if err := pool.QueryRow(context.Background(), "SELECT max(id) FROM events").Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	older, err := pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Rollback(context.Background())
+	if _, err := older.Exec(context.Background(), "SELECT pg_current_xact_id()"); err != nil { // assigns an xid
+		t.Fatal(err)
+	}
+	postJSON(t, a.URL, "/v1/remember", api.RememberRequest{Actor: wsAlice, Repo: "rh", Text: "behind the horizon"}, nil)
+	w := dialWS(t, a.URL, "topics=feed&repo=rh&last_id="+itoa(last))
+	time.Sleep(300 * time.Millisecond)
+	if err := older.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f := readFrame(t, w, 5*time.Second); f.Type != "feed" || len(f.Events) != 1 || !strings.Contains(f.Events[0].Text, "behind the horizon") {
+		t.Fatalf("feed catch-up: %+v", f)
+	}
+}

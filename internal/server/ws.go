@@ -416,6 +416,31 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
+			// events that committed while an older transaction elsewhere still runs are not
+			// listed yet, and their notifications came before this subscription: wait for them
+			for wait := 0; wait < 100; wait++ {
+				hidden, err := h.svc.FeedHidden(qctx, sub.repo, lastID)
+				if err != nil || !hidden {
+					break
+				}
+				select {
+				case <-qctx.Done():
+					return false
+				case <-time.After(50 * time.Millisecond):
+				}
+				evs, err := h.svc.Feed(qctx, sub.repo, lastID, 500)
+				if err != nil {
+					h.log.Warn("push: feed catch-up failed", "err", err)
+					return false
+				}
+				if len(evs) > 0 {
+					b, _ := json.Marshal(core.PushFrame{Type: "feed", Events: evs})
+					if !write(b) {
+						return false
+					}
+					lastID = evs[len(evs)-1].ID
+				}
+			}
 		}
 		return true
 	}
