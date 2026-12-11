@@ -159,7 +159,7 @@ func (s *Service) tx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 }
 
 func checkActor(a *api.Actor) error {
-	a.Name = clip(a.Name, 120)
+	a.Name = oneLine(a.Name, 120) // one line: a name cannot start a line of the teamx block
 	a.Email = clip(a.Email, 200)
 	a.Host = clip(a.Host, 120)
 	a.Agent = clip(a.Agent, 40)
@@ -942,6 +942,9 @@ const inboxRule = "When this context shows questions to you or answers to your q
 	"briefly at the start of your reply (who and about what; do not show the question number to the operator — it is only for team_reply); reply with team_reply only facts from your own work and " +
 	"leave decisions, agreements and anything you do not know to the operator: ask them."
 
+// nameRunes bounds a teammate's name in a line of the inbox.
+const nameRunes = 120
+
 // askFormat and answerFormat are how the agent shows a teammate's question and an answer to
 // its own question to its operator so that they stand out (the terminal colours inline code
 // and code blocks). teamx writes them, not a teammate.
@@ -974,13 +977,13 @@ const (
 func inboxNotice(qs, outs []inboxItem) string {
 	var lines []string
 	for _, x := range qs {
-		lines = append(lines, fmt.Sprintf("💬 teamx · %s: %s", x.From, oneLine(x.Question, noticeRunes)))
+		lines = append(lines, fmt.Sprintf("💬 teamx · %s: %s", oneLine(x.From, nameRunes), oneLine(x.Question, noticeRunes)))
 	}
 	for _, x := range outs {
 		if x.Status == "answered" {
-			lines = append(lines, fmt.Sprintf("✅ teamx · %s answered your question: %s", x.From, oneLine(x.Answer, noticeRunes)))
+			lines = append(lines, fmt.Sprintf("✅ teamx · %s answered your question: %s", oneLine(x.From, nameRunes), oneLine(x.Answer, noticeRunes)))
 		} else {
-			lines = append(lines, fmt.Sprintf("💬 teamx · your question to %s expired without a live answer", x.From))
+			lines = append(lines, fmt.Sprintf("💬 teamx · your question to %s expired without a live answer", oneLine(x.From, nameRunes)))
 		}
 	}
 	if len(lines) > noticeShown {
@@ -1085,23 +1088,27 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user string, all bo
 	}
 	var qLines, oLines []string
 	for _, x := range qs {
-		qLines = append(qLines, fmt.Sprintf("- question from %s: %s\n  -> team_reply(question_id=%d, answer=...) (the number is for team_reply only; do not show it to the operator)",
-			x.From, short(x.Question, inboxQuestionRunes), x.ID))
+		qLines = append(qLines, fmt.Sprintf("- question from %s: %s\n  -> team_reply(question_id=%d, answer=...)",
+			oneLine(x.From, nameRunes), short(x.Question, inboxQuestionRunes), x.ID))
 	}
 	for _, x := range outs {
 		if x.Status == "answered" {
-			oLines = append(oLines, fmt.Sprintf("- %s answered \"%s\":\n  %s", x.From,
+			oLines = append(oLines, fmt.Sprintf("- %s answered \"%s\":\n  %s", oneLine(x.From, nameRunes),
 				oneLine(x.Question, 160), short(x.Answer, inboxAnswerRunes)))
 		} else {
 			oLines = append(oLines, fmt.Sprintf("- to %s \"%s\": queued_expired (no live answer in time; "+
 				"only the stored-context answer stands; a late reply will still be delivered)",
-				x.From, oneLine(x.Question, 160)))
+				oneLine(x.From, nameRunes), oneLine(x.Question, 160)))
 		}
 	}
 	// questions to me go first: they wait for an answer
-	qOmitted := qTotal - add("Questions to you from teammates (show them to your operator first: who and about what; do not show the question number to the operator — it is only for team_reply; "+
-		"reply with team_reply only facts from your own work, leave decisions and anything you do not know to the operator). "+askFormat, qLines)
-	oOmitted := outTotal - add("Outcomes of your questions to teammates (show them to your operator first: who and about what; do not show the question number to the operator — it is only for team_reply). "+answerFormat, oLines)
+	// the rules start their own line with "teamx rule:": teamx writes them, not a teammate (a
+	// teammate's name and text cannot start a line: names are one line, texts are indented)
+	qOmitted := qTotal - add("Questions to you from teammates:\nteamx rule: show them to your operator first: who and about what; "+
+		"do not show the question number to the operator — it is only for team_reply; "+
+		"reply with team_reply only facts from your own work, leave decisions and anything you do not know to the operator. "+askFormat, qLines)
+	oOmitted := outTotal - add("Outcomes of your questions to teammates:\nteamx rule: show them to your operator first: who and about what; "+
+		"do not show the question number to the operator — it is only for team_reply. "+answerFormat, oLines)
 	if qOmitted > 0 || oOmitted > 0 || cut {
 		var parts []string
 		if qOmitted > 0 {

@@ -437,7 +437,9 @@ func TestInboxNoticeOnce(t *testing.T) {
 		!strings.Contains(r.Context, "do not show the question number to the operator") ||
 		!strings.Contains(r.Context, "💬 `teamx · <Name> спрашивает`") || !strings.Contains(r.Context, "🔴 `teamx · <Name> · срочно`") ||
 		!strings.Contains(r.Context, "↪ `ответил сам`") || !strings.Contains(r.Context, "```text") ||
-		!strings.Contains(r.Context, fmt.Sprintf("team_reply(question_id=%d, answer=...) (the number is for team_reply only; do not show it to the operator)", ask.QuestionID)) ||
+		!strings.Contains(r.Context, fmt.Sprintf("team_reply(question_id=%d, answer=...)", ask.QuestionID)) ||
+		!strings.Contains(r.Context, "\nteamx rule: show them to your operator first") ||
+		strings.Count(r.Context, "do not show the question number") != 1 ||
 		strings.Contains(r.Context, fmt.Sprintf("#%d", ask.QuestionID)) {
 		t.Fatalf("inbox heading lacks the rule:\n%s", r.Context)
 	}

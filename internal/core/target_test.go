@@ -183,3 +183,21 @@ func TestAnswerWakesAskingSession(t *testing.T) {
 	wantIDs(t, "b2", inboxOf(t, s, "bob@example.com", "b2")["from_me"], q2, q3)
 	wantIDs(t, "bob", inboxOf(t, s, "bob@example.com", "")["from_me"], q1, q2, q3)
 }
+
+// Of two sessions of equal rank the one whose inbox follower polls takes the question, even
+// when the other had the later heartbeat: only a follower wakes on it.
+func TestQuestionPrefersFollowingSession(t *testing.T) {
+	pool := testpg.Pool(t)
+	s := core.New(pool, core.Config{})
+	startAt(t, s, "f1", alice, repo, "feat-x")
+	startAt(t, s, "f2", alice, repo, "feat-x")
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET heartbeat_at = now() - CASE id
+		WHEN 'f1' THEN interval '1 min' ELSE interval '3 min' END,
+		follow_at = CASE id WHEN 'f2' THEN now() - interval '10 s' END
+		WHERE user_key='alice@example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	id := askQ(t, s, api.AskRequest{Question: "q to the follower", Repo: repo, Task: "feat-x"})
+	wantIDs(t, "f2", inboxOf(t, s, "alice@example.com", "f2")["to_me"], id)
+	wantIDs(t, "f1", inboxOf(t, s, "alice@example.com", "f1")["to_me"])
+}

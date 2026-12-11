@@ -31,10 +31,13 @@ const followRefresh = time.Minute
 const sessionCanTake = `s.user_key=$1 AND s.kind<>'cron'
 	AND ((s.status='active' AND s.heartbeat_at > $2) OR s.follow_at > $2)`
 
-// sessionRank orders sessions s for a question wanting repository r and task t.
+// sessionRank orders sessions s for a question wanting repository r and task t (liveness
+// cutoff $2, as in sessionCanTake): within a rank a session whose inbox follower polls (fresh
+// follow_at) comes first, since only a follower wakes on the question; then the latest heartbeat.
 func sessionRank(r, t string) string {
 	return `CASE WHEN ` + t + `<>'' AND s.task=` + t + ` AND (` + r + `='' OR s.repo=` + r + `) THEN 0
-		WHEN ` + r + `<>'' AND s.repo=` + r + ` THEN 1 ELSE 2 END, s.heartbeat_at DESC, s.id`
+		WHEN ` + r + `<>'' AND s.repo=` + r + ` THEN 1 ELSE 2 END,
+		COALESCE(s.follow_at > $2, false) DESC, s.heartbeat_at DESC, s.id`
 }
 
 // targetTask is the task a session is chosen by: a default branch says nothing about the work.
