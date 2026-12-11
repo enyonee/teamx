@@ -29,13 +29,18 @@ import (
 
 var flushers int
 
+var notifiers atomic.Int64
+
 // TestMain keeps hooks away from the user's spool and never execs the test binary as a flusher.
 func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "teamx-spool-")
 	os.Setenv("TEAMX_SPOOL", dir)
 	os.Setenv("TEAMX_CONFIG", filepath.Join(dir, "config.json")) // never the user's own config
+	os.Setenv("TEAMX_STATE_DIR", filepath.Join(dir, "state"))    // nor its state
 	os.Unsetenv("TEAMX_PRIVATE")
+	os.Unsetenv("TEAMX_QUIET")
 	spool.StartFlusher = func() error { flushers++; return nil }
+	hook.StartNotifier = func() error { notifiers.Add(1); return nil }
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

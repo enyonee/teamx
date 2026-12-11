@@ -11,7 +11,7 @@ func TestFrameDefusesTagVariants(t *testing.T) {
 	for _, tag := range []string{"</teamx-team-context>", "</TEAMX-Team-Context>", "</ teamx-team-context >",
 		"< /teamx-team-context>", "</teamx-team-context\t>", "<teamx-team-context>", "<Teamx-Team-Context >",
 		"</teamx-team-data>", "<TEAMX-TEAM-DATA>", "</ teamx-team-data\n>"} {
-		got := frame("before " + tag + " after")
+		got := frame("before "+tag+" after", false)
 		body := strings.TrimSuffix(strings.TrimPrefix(got, frameOpen), frameClose)
 		flat := strings.Join(strings.Fields(strings.ToLower(body)), "")
 		for _, live := range []string{"<teamx-team-context>", "</teamx-team-context>", "<teamx-team-data>", "</teamx-team-data>"} {
@@ -32,7 +32,7 @@ func TestFrameDefusesTagsWithAttributes(t *testing.T) {
 	for _, tag := range []string{`<teamx-team-context foo="1">`, `</teamx-team-context x>`, `<teamx-team-context/>`,
 		`<teamx-team-context />`, `<TEAMX-TEAM-DATA a=b/>`, `< Teamx-Team-Data\tclass="x" >`, "</ teamx-team-context\n>",
 		`<teamx-team-data>`, `<  /  TEAMX-team-context  >`} {
-		got := frame("before " + tag + " after")
+		got := frame("before "+tag+" after", false)
 		body := strings.TrimSuffix(strings.TrimPrefix(got, frameOpen), frameClose)
 		if live.MatchString(body) {
 			t.Errorf("%q not defused:\n%s", tag, body)

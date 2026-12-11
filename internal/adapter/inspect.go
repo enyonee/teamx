@@ -19,6 +19,8 @@ type Installation struct {
 	Hooks map[string][]string
 	// EditEvent is the native hook that reports edited files (overlaps).
 	EditEvent string
+	// PreEditEvent is the native hook that warns before an edit ("" when the agent has none).
+	PreEditEvent string
 	// MCP is the file that configures the teamx MCP server ("" when none does).
 	MCP string
 }

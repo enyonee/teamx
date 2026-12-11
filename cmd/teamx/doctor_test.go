@@ -133,7 +133,11 @@ func TestDoctorInstalledAgents(t *testing.T) {
 	if strings.Contains(out, "warn  claude") || strings.Contains(out, "warn  codex") || strings.Contains(out, "warn  hermes") {
 		t.Fatalf("unexpected agent warning:\n%s", out)
 	}
-	mustHave(t, out, "ok    claude edit hook", "ok    codex edit hook", "ok    hermes edit hook", "ok    private mode", "off here")
+	mustHave(t, out, "ok    claude edit hook", "ok    codex edit hook", "ok    hermes edit hook", "ok    private mode", "off here",
+		"ok    claude pre-edit hook", "ok    codex pre-edit hook", "ok    quiet mode")
+	if strings.Contains(out, "hermes pre-edit hook") {
+		t.Fatalf("hermes has no pre-edit hook:\n%s", out)
+	}
 
 	// hooks installed by teamx v0.1 have no edit hook: doctor asks for a reinstall
 	codexHooks := filepath.Join(home, "codex", "hooks.json")
@@ -146,6 +150,7 @@ func TestDoctorInstalledAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(doc["hooks"], "PostToolUse")
+	delete(doc["hooks"], "PreToolUse")
 	if b, err = json.Marshal(doc); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +159,7 @@ func TestDoctorInstalledAgents(t *testing.T) {
 	}
 	t.Setenv("TEAMX_PRIVATE", "1")
 	out, _ = doctor(t)
-	mustHave(t, out, "ok    codex hooks", "warn  codex edit hook", "PostToolUse is not wired",
+	mustHave(t, out, "ok    codex hooks", "warn  codex edit hook", "PostToolUse is not wired", "warn  codex pre-edit hook",
 		"fix: reinstall: teamx install --agent codex", "ok    private mode", "on here (TEAMX_PRIVATE is set)")
 	t.Setenv("TEAMX_PRIVATE", "")
 

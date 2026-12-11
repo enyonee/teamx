@@ -12,8 +12,8 @@ import (
 // for them, and something for every other hook.
 func TestObserverMatchesRender(t *testing.T) {
 	want := map[string][]string{
-		"claude": {"SessionStart", "UserPromptSubmit", "PostToolUse"},
-		"codex":  {"SessionStart", "UserPromptSubmit", "PostToolUse"},
+		"claude": {"SessionStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"},
+		"codex":  {"SessionStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"},
 		"hermes": {"pre_llm_call"},
 	}
 	resp := api.EventResponse{Context: "c", Notice: "n"}

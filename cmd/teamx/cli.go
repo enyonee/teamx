@@ -16,6 +16,7 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/core"
+	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
 	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
@@ -274,19 +275,36 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	follow := fs.Bool("follow", false, "keep running and print one line per new question to you or answer to yours")
 	interval := fs.Duration("interval", 5*time.Second, "--follow: how often to ask the server")
 	once := fs.Bool("once", false, "--follow: exit after the first new item (network warnings go to stderr)")
-	session := fs.String("session", "", "--follow --once: the agent session whose state bridges restarts")
+	session := fs.String("session", "", "--follow: the agent session (state between --once restarts, quiet mode)")
+	notifier := fs.Bool("notifier", false, "--follow: run as the user's one background desktop notifier (Codex hooks start it)")
+	life := fs.Duration("for", 0, "--follow: stop after this long (0: run until stopped)")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) > 0 || (*follow && *asJSON) || (*once && !*follow) || (*session != "" && !*once) {
-		return errors.New("usage: teamx inbox [--json] | teamx inbox --follow [--once [--session ID]] [--interval 5s]")
+	if len(rest) > 0 || (*follow && *asJSON) || ((*once || *notifier || *life != 0 || *session != "") && !*follow) || *life < 0 {
+		return errors.New("usage: teamx inbox [--json] | teamx inbox --follow [--once | --notifier] [--session ID] [--for 12h] [--interval 5s]")
 	}
 	if *follow {
 		if *interval < time.Second {
 			return errors.New("--interval must be at least 1s")
 		}
-		return x.followInbox(ctx, followOpts{interval: *interval, once: *once, session: *session, stateDir: spool.StateDir()})
+		sid := *session
+		o := followOpts{interval: *interval, once: *once, session: sid, stateDir: spool.StateDir(),
+			notify: func() bool { return client.NotifyOn() && !hook.Quiet(sid) }}
+		if *once || *notifier {
+			// an agent's follower: quiet mode stops it (a person's own --follow keeps running)
+			o.quiet = func() bool { return hook.Quiet(sid) }
+		}
+		if *notifier {
+			o.pidFile = hook.NotifierPIDFile()
+		}
+		if *life > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, *life)
+			defer cancel()
+		}
+		return x.followInbox(ctx, o)
 	}
 	me := x.actor()
 	var out map[string][]core.InboxItem

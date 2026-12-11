@@ -39,11 +39,11 @@ const (
 
 // hookTimeouts are the seconds written per event; SessionEnd is capped at 3 s by Codex.
 var hookTimeouts = map[string]int{"SessionStart": 10, "UserPromptSubmit": 10, "Stop": 10, "SubagentStop": 10, "SessionEnd": 2,
-	"PostToolUse": 10}
+	"PostToolUse": 10, "PreToolUse": 10}
 
 // eventLabels are Codex's snake_case event names used in trust keys and hashes.
 var eventLabels = map[string]string{"SessionStart": "session_start", "UserPromptSubmit": "user_prompt_submit",
-	"Stop": "stop", "SubagentStop": "subagent_stop", "SessionEnd": "session_end", "PostToolUse": "post_tool_use"}
+	"Stop": "stop", "SubagentStop": "subagent_stop", "SessionEnd": "session_end", "PostToolUse": "post_tool_use", "PreToolUse": "pre_tool_use"}
 
 // matcherEvents accept a matcher; for the others Codex ignores it (also in the trust hash).
 var matcherEvents = map[string]bool{"PreToolUse": true, "PermissionRequest": true, "PostToolUse": true,
