@@ -223,7 +223,7 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
 | `teamx ask <name> <question…>` | asks a teammate: an answer from their stored context at once, their live answer later |
 | `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
-| `teamx inbox --follow [--interval 5s] [--last N]` | stays open and prints one `teamx:` line per new question to you and per answer to yours; only reads, so the agent's hooks still show the question |
+| `teamx inbox --follow [--once] [--interval 5s] [--last N]` | stays open and prints one `teamx:` line per new question to you and per answer to yours; `--once` exits after the first news (network warnings on stderr). Only reads, so the agent's hooks still show the question |
 | `teamx reply <id> <answer…>` | answers a question; the first answer stands |
 | `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
 | `teamx watch [--repo R] [--all] [--turns]` | live feed: new sessions, goals, decisions, questions, answers, endings; Ctrl-C stops |
@@ -233,10 +233,10 @@ the repository from the current directory, exactly as for the hooks; every comma
 `teamx doctor` is the first thing to run when the agents seem not to see the team.
 
 **Agents hear questions without waiting for you.** At session start the Claude Code hook asks
-the agent to run `teamx inbox --follow` with its Monitor tool, which wakes the session on every
-line the command prints; the agent then tells you at once who asked what (`#id`) and leaves
-decisions to you. A failing network gives one `teamx: warning` line, not a crash. Codex and
-Hermes still show questions on the next prompt.
+the agent to run `teamx inbox --follow --once` as a background command. It ends when a question
+or an answer arrives, which wakes the session; the agent tells you at once who asked what
+(`#id`), leaves decisions to you and starts the command again. An idle session costs no turns,
+and what arrives during a restart is still reported. Codex and Hermes show questions on the next prompt.
 
 ## Privacy
 

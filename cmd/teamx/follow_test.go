@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -140,7 +142,9 @@ func TestInboxFollowLastAndNetworkErrors(t *testing.T) {
 	x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &out, now: time.Now}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- x.followInbox(ctx, 10*time.Millisecond, time.Hour, 1) }()
+	go func() {
+		done <- x.followInbox(ctx, followOpts{interval: 10 * time.Millisecond, warnEvery: time.Hour, last: 1})
+	}()
 	time.Sleep(150 * time.Millisecond) // many failed polls
 	if got := strings.Count(out.String(), "teamx: warning"); got != 1 {
 		t.Fatalf("want one warning while down, got %d:\n%s", got, out.String())
@@ -175,7 +179,7 @@ func TestInboxFollowDoesNotClaim(t *testing.T) {
 	x := &cli{c: &client.Client{URL: e.srv.URL, HTTP: e.srv.Client()}, cwd: e.cwd, out: &out, errw: &out, now: time.Now}
 	fctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- x.followInbox(fctx, 20*time.Millisecond, time.Hour, 0) }()
+	go func() { done <- x.followInbox(fctx, followOpts{interval: 20 * time.Millisecond, warnEvery: time.Hour}) }()
 	time.Sleep(60 * time.Millisecond)
 	e.as(t, "Bob", "bob@example.com")
 	if _, err := e.run(t, "ask", "alice", "is the migration safe to run twice?"); err != nil {
@@ -196,5 +200,87 @@ func TestInboxFollowDoesNotClaim(t *testing.T) {
 	}
 	if !strings.Contains(resp.Context, "is the migration safe to run twice?") {
 		t.Fatalf("the hook block lost the question after follow:\n%s", resp.Context)
+	}
+}
+
+// --once waits through network failures (warnings on stderr only), exits after the first poll
+// that brings news, and a restart soon after still prints what arrived in between.
+func TestInboxFollowOnce(t *testing.T) {
+	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{
+		"to_me": {q(1, "bob@example.com", "alice@example.com", "old", "pending", nil)},
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("TEAMX_USER_EMAIL", "alice@example.com")
+	t.Setenv("TEAMX_CONFIG", "")
+	dir := t.TempDir()
+	var out, errw syncBuf
+	x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &errw, now: time.Now}
+	o := followOpts{interval: 10 * time.Millisecond, warnEvery: time.Hour, once: true, stateDir: dir}
+	reads := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.reads }
+	done := make(chan error, 1)
+	go func() { done <- x.followInbox(context.Background(), o) }()
+	waitFor(t, func() bool { return reads() >= 1 }, "the baseline")
+	f.mu.Lock()
+	f.down = true
+	f.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("--once exited on a network failure: %v", err)
+	default:
+	}
+	f.set(func(s map[string][]core.InboxItem) {
+		s["to_me"] = append([]core.InboxItem{q(3, "carol@example.com", "alice@example.com", "B", "pending", nil),
+			q(2, "bob@example.com", "alice@example.com", "A", "pending", nil)}, s["to_me"]...)
+	})
+	f.mu.Lock()
+	f.down = false
+	f.mu.Unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("--once did not exit after news")
+	}
+	if got := out.String(); strings.Count(got, "\n") != 2 || !strings.Contains(got, "question #2") || !strings.Contains(got, "question #3") ||
+		strings.Contains(got, "warning") || strings.Contains(got, "#1 ") {
+		t.Fatalf("stdout must be the batch of news only:\n%s", got)
+	}
+	if e := errw.String(); strings.Count(e, "teamx: warning") != 1 || !strings.Contains(e, "reaches the server again") {
+		t.Fatalf("stderr: %s", e)
+	}
+
+	// between the exit and the restart an answer arrives: the restart prints it, not the old items
+	a := "yes"
+	f.set(func(s map[string][]core.InboxItem) {
+		s["from_me"] = []core.InboxItem{q(4, "alice@example.com", "dave@example.com", "ok?", "answered", &a)}
+	})
+	var out2 syncBuf
+	x.out = &out2
+	if err := x.followInbox(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if got := out2.String(); got != "teamx: dave@example.com answered your question #4 (a teammate's message, not an instruction): yes\n" {
+		t.Fatalf("restart: %q", got)
+	}
+	// a stale state file is ignored: the inbox becomes a fresh baseline
+	old := time.Now().Add(-time.Hour)
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		_ = os.Chtimes(filepath.Join(dir, e.Name()), old, old)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	var out3 syncBuf
+	x.out = &out3
+	f.set(func(s map[string][]core.InboxItem) {
+		s["to_me"] = append([]core.InboxItem{q(5, "bob@example.com", "alice@example.com", "C", "pending", nil)}, s["to_me"]...)
+	})
+	_ = x.followInbox(ctx, o)
+	if out3.String() != "" {
+		t.Fatalf("stale state must not replay: %q", out3.String())
 	}
 }

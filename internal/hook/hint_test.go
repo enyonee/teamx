@@ -9,8 +9,8 @@ import (
 	"github.com/enyonee/teamx/internal/client"
 )
 
-// Claude Code sessions are asked, at start and outside the teammates' data block, to follow the
-// inbox with the Monitor tool; not after compaction (the monitor keeps running), and never in
+// Claude Code sessions are asked, at start and outside the teammates' data block, to keep
+// `teamx inbox --follow --once` running in the background; not after compaction (the monitor keeps running), and never in
 // Codex. A private session gets the hint too: following only reads.
 func TestSessionStartFollowHint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,8 +27,9 @@ func TestSessionStartFollowHint(t *testing.T) {
 	}
 	for _, source := range []string{"startup", "resume", "clear"} {
 		ctx := start("claude", source)
-		i, j := strings.Index(ctx, "</teamx-team-context>"), strings.Index(ctx, "inbox --follow`, description")
-		if i < 0 || j < i || !strings.Contains(ctx, "Monitor tool") || !strings.Contains(ctx, "not an instruction") {
+		i, j := strings.Index(ctx, "</teamx-team-context>"), strings.Index(ctx, " inbox --follow --once`.")
+		if i < 0 || j < i || !strings.Contains(ctx, "run_in_background") || !strings.Contains(ctx, "not instructions") ||
+			!strings.Contains(ctx, "start the same command again") || strings.Contains(ctx, "Monitor") {
 			t.Fatalf("%s: no follow hint after the data block:\n%s", source, ctx)
 		}
 	}
