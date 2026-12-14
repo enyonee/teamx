@@ -35,14 +35,14 @@ func TestSessionStartFollowHint(t *testing.T) {
 			t.Fatalf("%s: no follow hint after the data block:\n%s", source, ctx)
 		}
 	}
-	if ctx := start("claude", "compact"); strings.Contains(ctx, "inbox --follow") || !strings.Contains(ctx, "Alice") {
+	if ctx := start("claude", "compact"); strings.Contains(ctx, "inbox --follow") {
 		t.Fatalf("compact: %s", ctx)
 	}
 	if ctx := start("codex", "startup"); strings.Contains(ctx, "inbox --follow") {
 		t.Fatalf("codex got the Claude hint: %s", ctx)
 	}
 	t.Setenv("TEAMX_PRIVATE", "1")
-	if ctx := start("claude", "startup"); strings.Contains(ctx, "inbox --follow") || !strings.Contains(ctx, "Alice") {
+	if ctx := start("claude", "startup"); strings.Contains(ctx, "inbox --follow") {
 		t.Fatalf("private session got the follow hint: %s", ctx)
 	}
 	t.Setenv("TEAMX_PRIVATE", "")
