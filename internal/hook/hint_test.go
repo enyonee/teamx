@@ -42,8 +42,8 @@ func TestSessionStartFollowHint(t *testing.T) {
 		t.Fatalf("codex got the Claude hint: %s", ctx)
 	}
 	t.Setenv("TEAMX_PRIVATE", "1")
-	if ctx := start("claude", "startup"); !strings.Contains(ctx, "inbox --follow") {
-		t.Fatalf("private: %s", ctx)
+	if ctx := start("claude", "startup"); strings.Contains(ctx, "inbox --follow") || !strings.Contains(ctx, "Alice") {
+		t.Fatalf("private session got the follow hint: %s", ctx)
 	}
 	t.Setenv("TEAMX_PRIVATE", "")
 	// an id that is not one plain word is left out of the command line
