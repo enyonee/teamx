@@ -408,7 +408,9 @@ is visible to the whole team.
 
 A private session gets the team block at start and can read (`team_now`, `team_search`,
 `team_inbox`, `teamx search`), but sends nothing about itself: no registration, goal, result,
-decision or transcript, and nothing in the local spool; `team_ask`, `team_reply` and
+decision or transcript, and nothing in the local spool. Teammates' questions do not come to it:
+its team block does not show them and it gets no inbox follow hint, because it cannot answer;
+they wait for the person's next non-private session. `team_ask`, `team_reply` and
 `team_remember`, like `teamx ask`, `reply` and `remember` run in that directory, answer with an
 explicit error that names the reason. A private session's edits are not reported either,
 whatever repository the files are in; a public session's edits of files in a private

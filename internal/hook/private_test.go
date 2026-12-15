@@ -98,8 +98,9 @@ func TestPrivateSessionReadsButPublishesNothing(t *testing.T) {
 
 var ctx2 = context.Background()
 
-// The private block names who asked: the inbox item's from_user.
-func TestPrivateBlockNamesAsker(t *testing.T) {
+// A private session cannot answer teammates, so their questions do not come to it: the block
+// does not show them and the session gets no inbox follow hint.
+func TestPrivateSessionGetsNoQuestions(t *testing.T) {
 	pool := testpg.Pool(t)
 	svc := core.New(pool, core.Config{})
 	srv := httptest.NewServer(server.Handler(svc, pool.Ping, slog.New(slog.NewTextHandler(io.Discard, nil))))
@@ -116,7 +117,13 @@ func TestPrivateBlockNamesAsker(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := run(t, c, "SessionStart", map[string]any{"session_id": "b1", "cwd": t.TempDir()})
-	if ctx := additional(t, out); !strings.Contains(ctx, "to you from alice@example.com: Where does the invoice schema live?") {
-		t.Fatalf("private block:\n%s", ctx)
+	ctx := additional(t, out)
+	for _, unwanted := range []string{"invoice schema", "alice@example.com", "inbox --follow"} {
+		if strings.Contains(ctx, unwanted) {
+			t.Fatalf("private block has %q:\n%s", unwanted, ctx)
+		}
+	}
+	if !strings.Contains(ctx, "wait for a non-private session") {
+		t.Fatalf("private block does not say where the questions went:\n%s", ctx)
 	}
 }
