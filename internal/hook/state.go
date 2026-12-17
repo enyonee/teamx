@@ -166,6 +166,17 @@ func RecentSessions() []RecentSession {
 	return list
 }
 
+// SessionSeen returns what the hooks recorded about one session (its own directory, not the one
+// a shell of it moved to).
+func SessionSeen(session string) (RecentSession, bool) {
+	for _, s := range RecentSessions() {
+		if session != "" && s.Session == session {
+			return s, true
+		}
+	}
+	return RecentSession{}, false
+}
+
 // rememberSession records that a hook of agent ran for session in cwd; at most once a minute
 // per session, so busy sessions do not rewrite the file on every tool call.
 //

@@ -89,12 +89,24 @@ func privateCmd(args []string, stdout, stderr io.Writer, cwd string) error {
 	}
 	switch verb {
 	case "on", "off":
+		agent, dir := "", cwd
+		if s, ok := hook.SessionSeen(id); ok && s.Cwd != "" {
+			agent, dir = s.Agent, s.Cwd
+		}
+		// the server knows the session only when it was not private until now
+		shared := verb == "on" && !hook.Disabled() && privacy.WhySession(dir, ident.Repo(dir), id) == ""
 		if err := privacy.SetSession(id, verb == "on"); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Private mode %s for session %s (%s).\n", verb, id, how)
 		if verb == "on" {
 			fmt.Fprintln(stdout, "From its next hook on it shares nothing with the team; reading the team's context still works.")
+			fmt.Fprintln(stdout, "Teammates' questions go to another session; its inbox follow command stops at its next check.")
+			if shared {
+				if err := hook.CloseShared(client.New(), id, agent, dir); err != nil {
+					fmt.Fprintf(stdout, "The server could not be told (%v): until it closes the idle session, a teammate's question may wait for it, shown nowhere but in `teamx inbox`.\n", err)
+				}
+			}
 		} else if why := privacy.Why(cwd, ident.Repo(cwd)); why != "" {
 			fmt.Fprintf(stdout, "It stays private here: %s.\n", why)
 		}

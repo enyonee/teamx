@@ -129,6 +129,7 @@ type followOpts struct {
 	notify    func(session string) bool // show an item that wakes session as a desktop notification now? (nil: never); shown once per user
 	pidFile   string                    // --notifier: the file that names the one running notifier ("" = none)
 	quiet     func() bool               // --once, --notifier: quiet mode on (nil: never); the follower then stops
+	private   func() bool               // --once: the session is private (nil: never); the follower then stops
 	replaced  func() bool               // an update replaced the teamx binary (nil: never); the follower then stops
 }
 
@@ -139,6 +140,10 @@ const followUpdatedLine = followPrefix + " teamx обновлён — перез
 // followQuietLine is what an agent's follow command says when quiet mode stops it.
 const followQuietLine = followPrefix + " quiet mode is on: inbox follow stops and is not to be started again until " +
 	"`teamx quiet off`; teammates' questions wait in the inbox (teamx inbox) and show in the teamx block"
+
+// followPrivateLine is what an agent's follow command says when its session is private.
+const followPrivateLine = followPrefix + " this session is private: inbox follow stops and is not to be started again " +
+	"while it is private; teammates' questions go to a non-private session"
 
 // followOnceRule follows the news of a --once run on stderr (the agent reads both streams of
 // its background command): teamx's own rule, not a teammate's message.
@@ -177,6 +182,11 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		o.warnEvery = followWarnEvery
 	}
 	quiet := func() bool { return o.quiet != nil && o.quiet() }
+	private := func() bool { return o.private != nil && o.private() }
+	if private() {
+		fmt.Fprintln(x.errw, followPrivateLine)
+		return nil
+	}
 	if quiet() {
 		fmt.Fprintln(x.errw, followQuietLine)
 		return nil
@@ -212,9 +222,13 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 		}
 	}
 	var downSince, warned time.Time
-	// stopNow: quiet mode came on, a newer notifier took over, or an update replaced the binary
+	// stopNow: the session became private, quiet mode came on, a newer notifier took over, or an
+	// update replaced the binary
 	stopNow := func() bool {
 		switch {
+		case private():
+			fmt.Fprintln(x.errw, followPrivateLine)
+			return true
 		case quiet():
 			fmt.Fprintln(x.errw, followQuietLine)
 			return true

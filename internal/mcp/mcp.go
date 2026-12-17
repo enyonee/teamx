@@ -52,8 +52,9 @@ var tools = []map[string]any{
 		"description": "Ask a teammate (by name, e-mail or key from the team digest). Returns at once an answer " +
 			"assembled from their stored context (session summaries, decisions, transcript excerpts) — draw your own " +
 			"conclusion from it — and puts the question into their inbox; their live answer reaches your context on a " +
-			"later turn, only in this session. Set parent_question_id when you ask while answering another question. " +
-			"The question goes to the session where the teammate last sent a message.",
+			"later turn, only in this session. Set parent_question_id when you ask while answering another question " +
+			"or follow up on an earlier one: the question then goes to the teammate's session that took part in it. " +
+			"Any other question goes to the session where the teammate last sent a message.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"to_user", "question"},
 			"properties": map[string]any{"to_user": map[string]any{"type": "string"},
 				"question":           map[string]any{"type": "string"},

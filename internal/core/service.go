@@ -1589,15 +1589,23 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 			return err
 		}
 		// the asking session (its answer reaches only it; unknown: none) and the recipient's
-		// session where they last sent a message (see target.go)
+		// session: the one of the parent question, else where they last sent a message (see
+		// target.go)
 		task := targetTask(clip(r.Task, 200))
 		fromSession, err := ownedSession(ctx, tx, from, clip(r.SessionID, 128))
 		if err != nil {
 			return err
 		}
-		target, err := s.pickSession(ctx, tx, to)
-		if err != nil {
-			return err
+		target := ""
+		if parent != nil {
+			if target, err = s.threadSession(ctx, tx, to, *parent); err != nil {
+				return err
+			}
+		}
+		if target == "" {
+			if target, err = s.pickSession(ctx, tx, to); err != nil {
+				return err
+			}
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO inbox(from_user,from_name,to_user,to_name,repo,question,question_hash,
 			auto_answer,auto_sources,expires_at,hops,parent_id,task,from_session,target_session)

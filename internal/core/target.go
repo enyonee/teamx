@@ -18,9 +18,14 @@ import (
 // teamx block shows it; the person's other sessions neither show it nor wake. A session can take
 // a question while it is open (not closed by its agent; one closed by Sweep for an idle operator
 // counts while its inbox follower still polls) and is not a scheduled run (kind cron). With no
-// such session the question has no addressee and nothing shows it until one opens. An addressee
-// that closes before the question was delivered is replaced by the open session with the next
-// latest prompt (retarget); a delivered question stays where it was shown.
+// such session the question has no addressee and nothing shows it until one opens.
+//
+// A follow-up (a question with a parent) belongs to a conversation: it goes to the person's
+// session that took part in the parent question, as the asking or the asked one, while that
+// session can take it; else the rule above applies.
+//
+// An addressee that closes before the question was delivered is replaced by the open session
+// with the next latest prompt (retarget); a delivered question stays where it was shown.
 //
 // An answer reaches only the session that asked (inbox.from_session, which the MCP server and
 // the CLI name). There is no other delivery: when the asking session is unknown (an older
@@ -53,6 +58,19 @@ func (s *Service) pickSession(ctx context.Context, q db, user string) (string, e
 	var id string
 	err := q.QueryRow(ctx, `SELECT s.id FROM sessions s WHERE `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 1`,
 		user, s.now().Add(-liveWindow)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// threadSession returns the session of user that took part in question parent, as the asking or
+// the asked one ("": none that can take a question now).
+func (s *Service) threadSession(ctx context.Context, q db, user string, parent int64) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT s.id FROM inbox i JOIN sessions s ON s.id IN (i.from_session, i.target_session)
+		WHERE i.id=$3 AND `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 1`,
+		user, s.now().Add(-liveWindow), parent).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

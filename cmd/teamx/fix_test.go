@@ -57,6 +57,7 @@ func TestPrivateCmd(t *testing.T) {
 	t.Setenv("TEAMX_STATE_DIR", t.TempDir())
 	t.Setenv("TEAMX_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("TEAMX_PRIVATE", "")
+	t.Setenv("TEAMX_URL", "http://127.0.0.1:1") // no server: the mark is local
 	var out, errw bytes.Buffer
 	cwd := t.TempDir()
 	if err := privateCmd([]string{"on", "--session", "s1"}, &out, &errw, cwd); err != nil || !privacy.SessionOn("s1") {
