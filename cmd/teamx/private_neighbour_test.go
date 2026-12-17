@@ -21,6 +21,7 @@ func TestPrivateOnPicksNoNeighbour(t *testing.T) {
 	t.Setenv("TEAMX_STATE_DIR", state)
 	t.Setenv("TEAMX_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("TEAMX_PRIVATE", "")
+	t.Setenv("TEAMX_URL", "http://127.0.0.1:1") // no server: the mark is local
 	cwd := t.TempDir()
 	now := time.Now().UTC()
 	b, _ := json.Marshal([]hook.RecentSession{
@@ -72,6 +73,7 @@ func TestPrivateOnOnlySessionHere(t *testing.T) {
 	t.Setenv("TEAMX_STATE_DIR", state)
 	t.Setenv("TEAMX_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("TEAMX_PRIVATE", "")
+	t.Setenv("TEAMX_URL", "http://127.0.0.1:1") // no server: the mark is local
 	cwd, other := t.TempDir(), t.TempDir()
 	now := time.Now().UTC()
 	b, _ := json.Marshal([]hook.RecentSession{

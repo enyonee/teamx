@@ -358,8 +358,10 @@ still reported. Codex cannot be woken this way and shows questions on the next p
 **Which session gets a question or an answer.** A question goes to one session of the person:
 the one where they last sent a message (typed a prompt; a wake-up by the inbox follower and a
 scheduled run do not count, and a cron session never gets questions). Only that session is woken
-by it and shows it in its teamx block; the person's other sessions neither show it nor wake. If
-that session closes before the question was shown, the open session with the next latest message
+by it and shows it in its teamx block; the person's other sessions neither show it nor wake. A
+follow-up (`team_ask` with `parent_question_id`) goes to the person's session that took part in the
+earlier question, as the asking or the asked one, while it is open. If the session that has a question
+closes before the question was shown, the open session with the next latest message
 takes it over; with no open session the question waits for the next one. An answer goes only to
 the session that asked. There is no other delivery: when the asking session is unknown (an older
 client) or has closed, no session wakes or shows the answer, and it stays in the inbox
@@ -410,7 +412,9 @@ A private session gets the team block at start and can read (`team_now`, `team_s
 `team_inbox`, `teamx search`), but sends nothing about itself: no registration, goal, result,
 decision or transcript, and nothing in the local spool. Teammates' questions do not come to it:
 its team block does not show them and it gets no inbox follow hint, because it cannot answer;
-they wait for the person's next non-private session. `team_ask`, `team_reply` and
+they wait for the person's next non-private session. A session made private while it runs is
+closed for the server (one event with the session id and the person, nothing about the work), so
+questions go to another session, and its inbox follow command stops. `team_ask`, `team_reply` and
 `team_remember`, like `teamx ask`, `reply` and `remember` run in that directory, answer with an
 explicit error that names the reason. A private session's edits are not reported either,
 whatever repository the files are in; a public session's edits of files in a private

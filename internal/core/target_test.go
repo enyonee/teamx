@@ -267,3 +267,48 @@ func waitNote(t *testing.T, notes <-chan core.PushNote, id int64, fs string) {
 		}
 	}
 }
+
+// A follow-up (parent_question_id) belongs to a conversation: it goes to the recipient's session
+// that took part in the earlier question, as the asking or the asked one, not to the session
+// where they typed last. When that session has closed the usual rule applies.
+func TestFollowUpGoesToItsSession(t *testing.T) {
+	pool := testpg.Pool(t)
+	s := core.New(pool, core.Config{})
+	startAt(t, s, "a1", alice, repo, "feat-x")
+	startAt(t, s, "a2", alice, repo, "feat-y")
+	startAt(t, s, "b1", bob, repo, "feat-x")
+	startAt(t, s, "b2", bob, repo, "feat-y")
+	prompt(t, s, "a1", alice)
+	prompt(t, s, "b1", bob)
+	time.Sleep(10 * time.Millisecond)
+	// alice's a1 asks bob (his b1 has the latest message); then both type elsewhere
+	q1 := askQ(t, s, api.AskRequest{Actor: alice, ToUser: "bob@example.com", Question: "q1", SessionID: "a1"})
+	if got, _ := targetOf(t, s, "bob@example.com", q1); got != "b1" {
+		t.Fatalf("q1 addressee %q, want b1", got)
+	}
+	prompt(t, s, "a2", alice)
+	prompt(t, s, "b2", bob)
+	time.Sleep(10 * time.Millisecond)
+	// bob asks back: the session that asked
+	back := askQ(t, s, api.AskRequest{Question: "back", SessionID: "b1", ParentQuestionID: q1})
+	if got, _ := targetOf(t, s, "alice@example.com", back); got != "a1" {
+		t.Fatalf("ask-back addressee %q, want a1 (it asked q1)", got)
+	}
+	wantIDs(t, "a1 follower", inboxOf(t, s, "alice@example.com", "a1")["to_me"], back)
+	wantIDs(t, "a2 follower", inboxOf(t, s, "alice@example.com", "a2")["to_me"])
+	// alice follows up on her own question: the session that got it
+	more := askQ(t, s, api.AskRequest{Actor: alice, ToUser: "bob@example.com", Question: "more", SessionID: "a1", ParentQuestionID: q1})
+	if got, _ := targetOf(t, s, "bob@example.com", more); got != "b1" {
+		t.Fatalf("follow-up addressee %q, want b1 (it got q1)", got)
+	}
+	// a question without a parent still goes to the latest message
+	if got, _ := targetOf(t, s, "alice@example.com", askQ(t, s, api.AskRequest{Question: "new"})); got != "a2" {
+		t.Fatalf("new question addressee %q, want a2", got)
+	}
+	// the session of the conversation has closed
+	ev(t, s, api.SessionEnd, "a1", alice, nil)
+	late := askQ(t, s, api.AskRequest{Question: "late", SessionID: "b1", ParentQuestionID: q1})
+	if got, _ := targetOf(t, s, "alice@example.com", late); got != "a2" {
+		t.Fatalf("addressee after close %q, want a2", got)
+	}
+}

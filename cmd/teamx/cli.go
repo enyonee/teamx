@@ -19,6 +19,7 @@ import (
 	"github.com/enyonee/teamx/internal/guard"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
+	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
 	"github.com/enyonee/teamx/internal/spool"
 	"github.com/enyonee/teamx/internal/update"
@@ -306,6 +307,17 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 		if *once || *notifier {
 			// an agent's follower: quiet mode stops it (a person's own --follow keeps running)
 			o.quiet = func() bool { return hook.Quiet(sid) }
+		}
+		if *once && sid != "" {
+			// a private session is not woken by teammates, also when an older client's hint
+			// started this command or the session became private since. The directory is the
+			// session's own: its shell may have moved to a private one.
+			dir, repo := "", ""
+			if s, ok := hook.SessionSeen(sid); ok && s.Cwd != "" {
+				dir, repo = s.Cwd, ident.Repo(s.Cwd)
+			}
+			here := privacy.Why(dir, repo) != ""
+			o.private = func() bool { return here || privacy.SessionOn(sid) }
 		}
 		if *notifier {
 			o.pidFile = hook.NotifierPIDFile()

@@ -10,6 +10,7 @@ import (
 	"github.com/enyonee/teamx/internal/adapter"
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
+	"github.com/enyonee/teamx/internal/ident"
 )
 
 // runPrivate serves a private session: nothing about it reaches the server (no registration,
@@ -35,6 +36,16 @@ func runPrivate(a adapter.Adapter, native string, ev *api.Event, why string, std
 	}
 	_, err := stdout.Write(out)
 	return err
+}
+
+// CloseShared tells the server that a session, shared until now, is over: the operator made it
+// private, and teammates' questions must go to another session of theirs. The event carries the
+// session id and who the person is, nothing about the work.
+func CloseShared(c *client.Client, session, agent, cwd string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout(api.SessionEnd))
+	defer cancel()
+	return c.Do(ctx, "POST", "/v1/events", &api.Event{Type: api.SessionEnd, SessionID: session,
+		EventID: NewEventID(), Actor: ident.Actor(cwd, agent), Reason: "private"}, nil)
 }
 
 // privateBlock reads the team's state with GETs only.
