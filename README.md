@@ -403,9 +403,12 @@ The rules teamx gives every agent:
 
 - **When to write.** Before a task it looks at `team_now`. It writes to a teammate by itself only
   when their work overlaps, when its change affected theirs, or when it lacks a fact they have.
+  If a teammate is changing a file now, it asks before its first edit of that file and does
+  independent work while it waits.
 - **What it may settle.** Only what is reversible inside the task its operator already gave it: the
   order of work, who edits which file, who resolves a conflict, a format. Merge, deploy, access,
-  deletion and scope are the operator's, and so is every request to do something.
+  deletion and scope are the operator's, and so is every request to do something. An agreement it
+  accepted itself reaches its operator as one line (with whom and on what).
 - **Silence.** It does independent work for up to 15 minutes, then takes a reversible option and
   tells the teammate and, in one line, its operator.
 
