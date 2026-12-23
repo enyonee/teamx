@@ -60,6 +60,20 @@ type Config struct {
 	DigestChars int
 	// QuestionTTL: an unanswered question expires (queued_expired) after this long.
 	QuestionTTL time.Duration
+	// OperatorTTL: a question passed to the operator (ReplyRequest.ToOperator) lives this long.
+	OperatorTTL time.Duration
+	// FYITTL: a message for information waits this long to be shown.
+	FYITTL time.Duration
+	// RemindAfter: a question shown (or passed to the operator) this long ago and still without
+	// an answer is put before the operator once more, once.
+	RemindAfter time.Duration
+	// SleepAfter: a question not shown for this long leaves a sleeping addressee (see target.go).
+	SleepAfter time.Duration
+	// AnnounceIdle: an announcement leaves out people not seen for this long.
+	AnnounceIdle time.Duration
+	// AnnounceSkip: patterns (path.Match, on the key and the e-mail) of people no announcement
+	// goes to, such as test identities; nil: the reserved example and test domains.
+	AnnounceSkip []string
 	// MaxHops bounds chains of questions asked while answering other questions.
 	MaxHops int
 	// ThreadLimit bounds the messages of one thread (a question, its follow-ups and all their
@@ -82,7 +96,10 @@ type Config struct {
 
 // DefaultConfig returns the defaults.
 func DefaultConfig() Config {
-	return Config{DigestChars: 4200, QuestionTTL: 24 * time.Hour, MaxHops: 4, ThreadLimit: 10, SessionIdle: 2 * time.Hour,
+	return Config{DigestChars: 4200, QuestionTTL: 24 * time.Hour, OperatorTTL: 7 * 24 * time.Hour,
+		FYITTL: 30 * 24 * time.Hour, RemindAfter: 2 * time.Hour, SleepAfter: 15 * time.Minute, AnnounceIdle: 30 * 24 * time.Hour,
+		AnnounceSkip: []string{"*@example.com", "*@example.org", "*@example.net", "*.example", "*.test", "*.invalid", "*@localhost"},
+		MaxHops:      4, ThreadLimit: 10, SessionIdle: 2 * time.Hour,
 		OverlapWindow: 8 * time.Hour, HandoffRetention: 30 * 24 * time.Hour}
 }
 
@@ -102,6 +119,15 @@ func New(pool *pgxpool.Pool, cfg Config) *Service {
 	}
 	if cfg.QuestionTTL <= 0 {
 		cfg.QuestionTTL = d.QuestionTTL
+	}
+	for _, x := range []struct{ v, def *time.Duration }{{&cfg.OperatorTTL, &d.OperatorTTL}, {&cfg.FYITTL, &d.FYITTL},
+		{&cfg.RemindAfter, &d.RemindAfter}, {&cfg.SleepAfter, &d.SleepAfter}, {&cfg.AnnounceIdle, &d.AnnounceIdle}} {
+		if *x.v <= 0 {
+			*x.v = *x.def
+		}
+	}
+	if cfg.AnnounceSkip == nil {
+		cfg.AnnounceSkip = d.AnnounceSkip
 	}
 	if cfg.MaxHops <= 0 {
 		cfg.MaxHops = d.MaxHops
@@ -144,6 +170,19 @@ func StatusOf(err error) int {
 		return e.Status
 	}
 	return http.StatusInternalServerError
+}
+
+type clientVersionKey struct{}
+
+// WithClientVersion passes on the teamx version of the client a request comes from ("": it did
+// not say), recorded with the session the request reports on.
+func WithClientVersion(ctx context.Context, version string) context.Context {
+	return context.WithValue(ctx, clientVersionKey{}, version)
+}
+
+func clientVersion(ctx context.Context) string {
+	v, _ := ctx.Value(clientVersionKey{}).(string)
+	return oneLine(v, 40)
 }
 
 type db interface {
@@ -235,9 +274,10 @@ func (s *Service) canon(ctx context.Context, q db, a *api.Actor, detect bool) er
 		return err
 	}
 	// an open question between keys of the group: two people who share a name and a host
-	// (they ask each other), not one person
+	// (they ask each other), not one person; a message for information, such as an announcement to
+	// everyone, tells nothing
 	var asking bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbox WHERE status IN ('pending','delivered')
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbox WHERE status IN ('pending','delivered') AND kind <> 'fyi'
 		AND from_user = ANY($1) AND to_user = ANY($1) AND from_user <> to_user)`, append(keys, raw)).Scan(&asking); err != nil || asking {
 		return err
 	}
@@ -293,15 +333,16 @@ type session struct {
 	Turns                                                                             int
 	Kind                                                                              string
 	WaitingSince                                                                      *time.Time
+	ClientVersion                                                                     string
 }
 
 const sessionCols = `id,user_key,user_name,agent,host,repo,task,cwd,goal,plan,progress,status,
-	started_at,heartbeat_at,ended_at,event_cursor,cursor_tx::text,seen_tx::text[],turns,kind,waiting_since`
+	started_at,heartbeat_at,ended_at,event_cursor,cursor_tx::text,seen_tx::text[],turns,kind,waiting_since,client_version`
 
 func (x *session) dest() []any {
 	return []any{&x.ID, &x.UserKey, &x.UserName, &x.Agent, &x.Host, &x.Repo, &x.Task, &x.Cwd, &x.Goal,
 		&x.Plan, &x.Progress, &x.Status, &x.StartedAt, &x.HeartbeatAt, &x.EndedAt, &x.EventCursor, &x.CursorTx, &x.SeenTx,
-		&x.Turns, &x.Kind, &x.WaitingSince}
+		&x.Turns, &x.Kind, &x.WaitingSince, &x.ClientVersion}
 }
 
 // waitingAfter: an agent idle this long after ending its turn with a question to its
@@ -387,14 +428,14 @@ func (s *Service) ownSession(ctx context.Context, q db, ev *api.Event, create bo
 	var x session
 	var inserted bool
 	err := q.QueryRow(ctx, `WITH h AS MATERIALIZED (SELECT pg_snapshot_xmin(pg_current_snapshot()) AS horizon)
-		INSERT INTO sessions(id,user_key,user_name,agent,host,repo,task,cwd,cursor_tx,event_cursor,seen_tx,orig_user_key)
+		INSERT INTO sessions(id,user_key,user_name,agent,host,repo,task,cwd,cursor_tx,event_cursor,seen_tx,orig_user_key,client_version)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,h.horizon,0,
-		  ARRAY(SELECT DISTINCT tx FROM events WHERE repo=$6 AND tx >= h.horizon), NULLIF($10, $2) FROM h
+		  ARRAY(SELECT DISTINCT tx FROM events WHERE repo=$6 AND tx >= h.horizon), NULLIF($10, $2), $11 FROM h
 		ON CONFLICT (id) DO UPDATE SET heartbeat_at = CASE WHEN $9 AND sessions.status<>'active'
-		  THEN sessions.heartbeat_at ELSE now() END WHERE sessions.user_key=excluded.user_key
+		  THEN sessions.heartbeat_at ELSE now() END, client_version = excluded.client_version WHERE sessions.user_key=excluded.user_key
 		RETURNING `+sessionCols+`, xmax=0`,
 		sid, ev.Actor.Key(), ev.Actor.Display(), ev.Actor.Agent, ev.Actor.Host,
-		clip(ev.Repo, 200), clip(ev.Task, 200), redact.String(clip(ev.Cwd, 500)), ev.Type == api.Touch, ev.Actor.RawKey()).Scan(
+		clip(ev.Repo, 200), clip(ev.Task, 200), redact.String(clip(ev.Cwd, 500)), ev.Type == api.Touch, ev.Actor.RawKey(), clientVersion(ctx)).Scan(
 		append(x.dest(), &inserted)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// the row exists and the upsert's WHERE rejected it: another user's session
@@ -603,7 +644,7 @@ func (s *Service) sessionStart(ctx context.Context, tx pgx.Tx, ev *api.Event) (a
 			fmt.Sprintf("%s resumed a session (%s)", x.UserName, source), nil); err != nil {
 			return api.EventResponse{}, err
 		}
-		text, notice, err := s.updates(ctx, tx, x)
+		text, notice, err := s.updates(ctx, tx, x, false)
 		return api.EventResponse{Context: text, Notice: notice}, err
 	}
 	if _, err := s.addEvent(ctx, tx, x.ID, x.UserKey, x.UserName, x.Repo, x.Task, "session_start",
@@ -644,7 +685,7 @@ func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Eve
 		last_prompt_at=CASE WHEN $5 THEN now() ELSE last_prompt_at END WHERE id=$1`, x.ID, goal, plan, kind, typed); err != nil {
 		return api.EventResponse{}, err
 	}
-	out, notice, err := s.updates(ctx, tx, x)
+	out, notice, err := s.updates(ctx, tx, x, typed)
 	return api.EventResponse{Context: out, Notice: notice}, err
 }
 
@@ -748,7 +789,7 @@ func (s *Service) sessionEnd(ctx context.Context, tx pgx.Tx, ev *api.Event) (api
 		return api.EventResponse{}, err
 	}
 	// a question not delivered to this session yet goes to the next one (see target.go)
-	if err := s.retarget(ctx, tx, x.UserKey); err != nil {
+	if err := s.retarget(ctx, tx, x.UserKey, ""); err != nil {
 		return api.EventResponse{}, err
 	}
 	if ev.Transcript != "" {
@@ -919,7 +960,7 @@ func (s *Service) digest(ctx context.Context, tx pgx.Tx, x *session) (string, st
 		teamRules + " " + inboxRule}
 	// questions to me and outcomes of my questions are capped in count and length and are
 	// counted against the bound; the rest of the digest gets what is left (at least 400)
-	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, x.ID, true,
+	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, x.ID, true, false,
 		s.cfg.DigestChars-len(head)-len(strings.Join(foot, "\n"))-digestBodyMin)
 	if err != nil {
 		return "", "", err
@@ -996,6 +1037,34 @@ type inboxItem struct {
 	Kind                   string
 	// what the answers shown did to the proposal: accepted it, took the acceptance back
 	Agreed, Withdrawn bool
+	// Closer names the session closest to the topic when that one slept and handed the question over
+	Closer string
+	// Since is when a question the operator is reminded of came
+	Since time.Time
+}
+
+// closerSession is inboxItem.Closer of an inbox row.
+const closerSession = `COALESCE((SELECT left(c.id, 8) || ' (' || c.repo || ', ' || c.task || ')' FROM sessions c
+	WHERE c.id=inbox.topic_session AND c.id<>inbox.target_session), '')`
+
+// remind claims, for a person who just sent a message in session, the oldest of their questions
+// shown (or passed to them) RemindAfter ago and still unanswered. Each question is claimed once:
+// in the session that showed it, or in this one when that session has closed.
+func (s *Service) remind(ctx context.Context, q db, user, session string) ([]inboxItem, error) {
+	rows, err := q.Query(ctx, `UPDATE inbox SET reminded_at=now() WHERE id = (SELECT i.id FROM inbox i
+		  WHERE i.to_user=$1 AND i.status='delivered' AND i.kind<>'fyi' AND i.answer IS NULL AND i.reminded_at IS NULL
+		    AND i.expires_at > now() AND COALESCE(i.handed_at, i.delivered_at) < now() - make_interval(secs => $4)
+		    AND (i.target_session=$3 OR NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=i.target_session AND `+sessionOpen+`))
+		  ORDER BY i.id LIMIT 1 FOR UPDATE OF i SKIP LOCKED)
+		RETURNING id, from_name || ' (' || from_user || ')', question, ts`, user, s.now().Add(-liveWindow), session, s.cfg.RemindAfter.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inboxItem, error) {
+		var x inboxItem
+		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Since)
+		return x, err
+	})
 }
 
 // commandMark is the operator's mark of an item that carries a command.
@@ -1023,8 +1092,12 @@ const (
 // inboxNotice is the operator-facing notice of inbox items claimed by this request: questions
 // newly delivered to the user and outcomes of their questions not seen before. A claim
 // happens once per item (see inboxLines), so a notice never repeats on later turns.
-func inboxNotice(qs, outs []inboxItem) string {
+func inboxNotice(late, qs, outs []inboxItem) string {
 	var lines []string
+	for _, x := range late {
+		lines = append(lines, fmt.Sprintf("⏰ teamx · %s still waits for your answer%s: %s", oneLine(x.From, nameRunes),
+			commandMark(guard.HasCommand(x.Question)), oneLine(x.Question, noticeRunes)))
+	}
 	for _, x := range qs {
 		fyi := ""
 		if x.Kind == api.KindFYI {
@@ -1040,6 +1113,8 @@ func inboxNotice(qs, outs []inboxItem) string {
 		} else if x.Status == "answered" {
 			lines = append(lines, fmt.Sprintf("✅ teamx · %s answered your question%s%s: %s", oneLine(x.From, nameRunes), withdrawnMark(x.Withdrawn),
 				commandMark(guard.HasCommand(x.Answer)), oneLine(x.Answer, noticeRunes)))
+		} else if x.Status == "delivered" {
+			lines = append(lines, fmt.Sprintf("💬 teamx · %s's agent passed your question to them: %s", oneLine(x.From, nameRunes), oneLine(x.Question, noticeRunes)))
 		} else {
 			lines = append(lines, fmt.Sprintf("💬 teamx · your question to %s expired without a live answer", oneLine(x.From, nameRunes)))
 		}
@@ -1062,30 +1137,41 @@ func inboxNotice(qs, outs []inboxItem) string {
 // the full text. First the user's undelivered questions without an open addressee are
 // addressed (retarget). One UPDATE expires overdue questions, claims fresh questions and unseen
 // outcomes; a concurrent claim of the same row re-checks the WHERE clause after the row lock,
-// so an item is never delivered twice.
-func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session string, all bool, budget int) ([]string, string, error) {
+// so an item is never delivered twice, nor in a session it has just left: what decides that (the
+// status, the addressee) is read from the row itself, not from m, which keeps its old values.
+// typed adds the reminder of an unanswered question (remind), before everything else.
+func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session string, all, typed bool, budget int) ([]string, string, error) {
 	type q = inboxItem
-	if err := s.retarget(ctx, tx, user); err != nil {
+	if err := s.retarget(ctx, tx, user, session); err != nil {
 		return nil, "", err
 	}
-	// mine: the row is shown in this session (its addressee, or the session that asked it)
+	var late []q
+	if typed {
+		var err error
+		if late, err = s.remind(ctx, tx, user, session); err != nil {
+			return nil, "", err
+		}
+	}
+	// the row is shown in this session: as its addressee, or (m.from_here) as the session that asked
+	const toHere = `($2 <> '' AND to_user = $1 AND target_session = $2)`
 	rows, err := tx.Query(ctx, `WITH m AS (SELECT id,
-		  $2 <> '' AND to_user = $1 AND target_session = $2 AS to_here,
 		  $2 <> '' AND from_user = $1 AND from_session = $2 AS from_here, answers_seen AS seen
 		FROM inbox WHERE to_user = $1 OR from_user = $1)
 		UPDATE inbox SET
 		  status = CASE WHEN status IN ('pending','delivered') AND expires_at < now() THEN 'expired'
-		                WHEN status = 'pending' AND m.to_here THEN 'delivered' ELSE status END,
-		  delivered_at = CASE WHEN status = 'pending' AND m.to_here AND expires_at >= now() THEN now()
+		                WHEN status = 'pending' AND `+toHere+` THEN 'delivered' ELSE status END,
+		  delivered_at = CASE WHEN status = 'pending' AND `+toHere+` AND expires_at >= now() THEN now()
 		                ELSE delivered_at END,
 		  outcome_seen = CASE WHEN m.from_here AND (status IN ('answered','expired') OR expires_at < now()) THEN true
 		                ELSE outcome_seen END,
-		  answers_seen = CASE WHEN m.from_here AND status = 'answered' THEN jsonb_array_length(answers) ELSE answers_seen END
+		  answers_seen = CASE WHEN m.from_here AND status = 'answered' THEN jsonb_array_length(answers) ELSE answers_seen END,
+		  handed_seen = handed_seen OR (m.from_here AND handed_at IS NOT NULL)
 		FROM m WHERE inbox.id = m.id AND (
-		      (m.to_here AND status = 'pending')
+		      (`+toHere+` AND status = 'pending')
 		   OR (to_user = $1 AND status IN ('pending','delivered') AND expires_at < now())
 		   OR (from_user = $1 AND status IN ('pending','delivered') AND expires_at < now())
-		   OR (m.from_here AND NOT outcome_seen AND status IN ('answered','expired')))
+		   OR (m.from_here AND NOT outcome_seen AND status IN ('answered','expired'))
+		   OR (m.from_here AND NOT handed_seen AND handed_at IS NOT NULL AND status = 'delivered'))
 		RETURNING inbox.id,
 		  CASE WHEN to_user = $1 THEN from_name || ' (' || from_user || ')' ELSE to_name || ' (' || to_user || ')' END,
 		  question,
@@ -1097,7 +1183,7 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		    WHERE n > m.seen AND a ? 'agreed'),
 		  agreed_at IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(answers) WITH ORDINALITY l(a, n)
 		    WHERE n > m.seen AND a ? 'withdrawn'),
-		  m.to_here, m.from_here`, user, session)
+		  `+closerSession+`, COALESCE(`+toHere+`, false), m.from_here`, user, session)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1107,7 +1193,7 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 	}
 	claimed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (claim, error) {
 		var x claim
-		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.Kind, &x.Agreed, &x.Withdrawn, &x.toHere, &x.fromHere)
+		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.Kind, &x.Agreed, &x.Withdrawn, &x.Closer, &x.toHere, &x.fromHere)
 		return x, err
 	})
 	if err != nil {
@@ -1129,12 +1215,12 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 			outs = append(outs, x.q)
 		}
 	}
-	notice := inboxNotice(append(slices.Clone(qs), fyis...), outs)
+	notice := inboxNotice(late, append(slices.Clone(qs), fyis...), outs)
 	qTotal := len(qs)
 	if all {
 		// the session start lists every open question addressed to this session
 		rows, err := tx.Query(ctx, `SELECT id, from_name || ' (' || from_user || ')', question, '', status, hops, true, kind,
-			count(*) OVER () FROM inbox WHERE to_user=$1 AND $3 <> '' AND target_session=$3
+			`+closerSession+`, count(*) OVER () FROM inbox WHERE to_user=$1 AND $3 <> '' AND target_session=$3
 			  AND status IN ('pending','delivered') AND kind <> $4 ORDER BY id DESC LIMIT $2`,
 			user, inboxShown, session, api.KindFYI)
 		if err != nil {
@@ -1143,7 +1229,7 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		qTotal = 0
 		if qs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (q, error) {
 			var x q
-			err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.Kind, &qTotal)
+			err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.Kind, &x.Closer, &qTotal)
 			return x, err
 		}); err != nil {
 			return nil, "", err
@@ -1190,7 +1276,11 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		}
 		return ""
 	}
-	var qLines, fLines, oLines []string
+	var lateLines, qLines, fLines, oLines []string
+	for _, x := range late {
+		lateLines = append(lateLines, fmt.Sprintf("- from %s, %s: %s\n  -> team_reply(question_id=%d, answer=...)%s", oneLine(x.From, nameRunes),
+			ago(s.now(), x.Since), oneLine(x.Question, 160), x.ID, warn(guard.HasCommand(x.Question))))
+	}
 	for _, x := range qs {
 		what, agreed := "question", ""
 		if x.Kind == api.KindAgreement {
@@ -1198,6 +1288,9 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		}
 		qLines = append(qLines, fmt.Sprintf("- %s from %s: %s\n  -> team_reply(question_id=%d, answer=...%s)%s",
 			what, oneLine(x.From, nameRunes), short(x.Question, inboxQuestionRunes), x.ID, agreed, warn(guard.HasCommand(x.Question))))
+		if x.Closer != "" {
+			qLines[len(qLines)-1] += "\n  (session " + oneLine(x.Closer, 160) + " is closer to it but has not woken up; tell your operator)"
+		}
 	}
 	for _, x := range fyis {
 		fLines = append(fLines, fmt.Sprintf("- from %s: %s%s",
@@ -1210,13 +1303,18 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		} else if x.Status == "answered" {
 			oLines = append(oLines, fmt.Sprintf("- %s answered \"%s\"%s:\n  %s%s", oneLine(x.From, nameRunes),
 				oneLine(x.Question, 160), withdrawnMark(x.Withdrawn), short(x.Answer, inboxAnswerRunes), warn(guard.HasCommand(x.Answer))))
+		} else if x.Status == "delivered" {
+			oLines = append(oLines, fmt.Sprintf("- %s: the agent passed \"%s\" to its operator; this is not an answer yet, go on with independent work",
+				oneLine(x.From, nameRunes), oneLine(x.Question, 160)))
 		} else {
 			oLines = append(oLines, fmt.Sprintf("- to %s \"%s\": queued_expired (no live answer in time; "+
 				"only the stored-context answer stands; a late reply will still be delivered)",
 				oneLine(x.From, nameRunes), oneLine(x.Question, 160)))
 		}
 	}
-	// questions to me go first: they wait for an answer
+	// the reminder first: it is shown once and must fit; then questions to me, which wait for an answer
+	add("Still without an answer from you (the only reminder):\nteamx rule: show it to your operator at the start of your reply "+
+		"and ask what to answer.", lateLines)
 	// the rules start their own line with "teamx rule:": teamx writes them, not a teammate (a
 	// teammate's name and text cannot start a line: names are one line, texts are indented)
 	qOmitted := qTotal - add("Questions to you from teammates:\nteamx rule: show them to your operator first: who and about what; "+
@@ -1241,7 +1339,7 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		if cut {
 			parts = append(parts, "long texts cut")
 		}
-		out = append(out, "- ("+strings.Join(parts, "; ")+": the team_inbox tool shows them in full)")
+		out = append(out, "- ("+strings.Join(parts, "; ")+": the team_inbox tool shows each in full)")
 	}
 	return out, notice, nil
 }
@@ -1260,7 +1358,9 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 //     (normally a handful: those committed while an older transaction was still running).
 //
 // An event therefore reaches a session exactly once, as soon as it is committed.
-func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session) (string, string, error) {
+//
+// typed: the person sent a message in the session, which may remind them of a question (remind).
+func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session, typed bool) (string, string, error) {
 	type ev struct {
 		User, Kind, Text string
 		Total            int
@@ -1322,7 +1422,7 @@ func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session) (string, s
 		lines = append(lines, overlapLines(ovs)...)
 	}
 	// the inbox is bounded with the lines above and the main rule counted (see below)
-	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, x.ID, false,
+	inbox, notice, err := s.inboxLines(ctx, tx, x.UserKey, x.ID, false, typed,
 		s.cfg.DigestChars-len(guard.Rule)-len(strings.Join(lines, "\n"))-len("[teamx]")-2)
 	if err != nil {
 		return "", "", err
@@ -1369,7 +1469,7 @@ func (s *Service) Now(ctx context.Context, repo, task string) (api.NowResponse, 
 		}
 		out.Sessions = append(out.Sessions, api.SessionCard{Session: prefix(x.ID, 8), User: x.UserName, UserKey: x.UserKey,
 			Agent: x.Agent, Repo: x.Repo, Task: shownTask(x.Task), Live: s.live(x) || s.waiting(x) > 0, Status: x.Status, Goal: x.Goal, Plan: x.Plan,
-			LatestResult: x.Progress, Turns: x.Turns, Heartbeat: ago(now, x.HeartbeatAt), Waiting: waitingText(s.waiting(x))})
+			LatestResult: x.Progress, Turns: x.Turns, Heartbeat: ago(now, x.HeartbeatAt), Waiting: waitingText(s.waiting(x)), ClientVersion: cmp.Or(x.ClientVersion, "unknown")})
 		if w := s.waiting(x); w > 0 {
 			out.Sessions[len(out.Sessions)-1].WaitingSince = x.WaitingSince.UTC().Format(time.RFC3339)
 		}
@@ -1653,8 +1753,10 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		var dupAnswer string
 		var dupExp time.Time
 		err = tx.QueryRow(ctx, `SELECT id, auto_answer, expires_at FROM inbox WHERE from_user=$1 AND to_user=$2
-			AND question_hash=$3 AND status IN ('pending','delivered') AND expires_at > now() ORDER BY id DESC LIMIT 1`,
-			from, to, qhash).Scan(&dupID, &dupAnswer, &dupExp)
+			AND question_hash=$3 AND status IN ('pending','delivered') AND expires_at > now()
+			-- a message for information that was shown is over; sent again soon after, it is a retry
+			AND (kind <> 'fyi' OR status = 'pending' OR ts > now() - make_interval(secs => $4)) ORDER BY id DESC LIMIT 1`,
+			from, to, qhash, s.cfg.QuestionTTL.Seconds()).Scan(&dupID, &dupAnswer, &dupExp)
 		if err == nil {
 			out = api.AskResponse{QuestionID: dupID, ToUser: to, AutoAnswer: dupAnswer, AnsweredBy: "search", Kind: r.Kind,
 				Sources: []api.Source{}, Duplicate: true, Hops: hops, ExpiresAt: dupExp.UTC().Format(time.RFC3339),
@@ -1687,6 +1789,9 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		}
 		kj, _ := json.Marshal(kinds)
 		expires := s.now().Add(s.cfg.QuestionTTL)
+		if fyi {
+			expires = s.now().Add(s.cfg.FYITTL)
+		}
 		var qid int64
 		if thread != nil {
 			if err := lockThread(ctx, tx, *thread); err != nil {
@@ -1700,29 +1805,35 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 			return err
 		}
 		// the asking session (its answer reaches only it; unknown: none) and the recipient's
-		// session: the one of the parent question, else where they last sent a message (see
-		// target.go)
+		// session: the one of the parent question, else the closest to the topic, else where they
+		// last sent a message (see target.go)
 		task := targetTask(clip(r.Task, 200))
 		fromSession, err := ownedSession(ctx, tx, from, clip(r.SessionID, 128))
 		if err != nil {
 			return err
 		}
-		target := ""
+		target, onTopic := "", true
 		if parent != nil {
 			if target, err = s.threadSession(ctx, tx, to, *parent); err != nil {
 				return err
 			}
 		}
 		if target == "" {
-			if target, err = s.pickSession(ctx, tx, to); err != nil {
+			var goal string
+			if err := tx.QueryRow(ctx, "SELECT COALESCE((SELECT goal FROM sessions WHERE id=$1), '')", fromSession).Scan(&goal); err != nil {
 				return err
 			}
+			cs, err := s.candidates(ctx, tx, to)
+			if err != nil {
+				return err
+			}
+			target, onTopic = newTopic(question, repo, task, goal).closest(cs)
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO inbox(from_user,from_name,to_user,to_name,repo,question,question_hash,
-			auto_answer,auto_sources,expires_at,hops,parent_id,task,from_session,target_session,kind,initiator,thread_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,''),$16,$17,$18) RETURNING id`,
+			auto_answer,auto_sources,expires_at,hops,parent_id,task,from_session,target_session,kind,initiator,thread_id,topic_session)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,''),$16,$17,$18,CASE WHEN $19 THEN $15 END) RETURNING id`,
 			from, r.Actor.Display(), to, toName, repo, question, qhash, answer, kj, expires, hops, parent,
-			task, fromSession, target, r.Kind, r.Initiator, thread).Scan(&qid); err != nil {
+			task, fromSession, target, r.Kind, r.Initiator, thread, onTopic).Scan(&qid); err != nil {
 			return err
 		}
 		if _, err := s.addEvent(ctx, tx, fromSession, from, r.Actor.Display(), repo, "", "question",
@@ -1806,12 +1917,16 @@ func markAsk(out *api.AskResponse) {
 // thread limit); each one reaches the asking session. Repeating the last answer adds nothing.
 // Agreed settles a proposal (kind agreement) and records it as a decision; a later answer
 // without Agreed takes the acceptance back and removes the decision, also at the thread limit.
+// ToOperator stores no answer (see passToOperator).
 func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyResponse, error) {
 	if err := checkActor(&r.Actor); err != nil {
 		return api.ReplyResponse{}, err
 	}
 	answer := redact.String(strings.TrimSpace(r.Answer))
-	if answer == "" {
+	if r.ToOperator && (answer != "" || r.Agreed) {
+		return api.ReplyResponse{}, errf(http.StatusBadRequest, "to_operator goes without an answer: nothing is answered yet")
+	}
+	if answer == "" && !r.ToOperator {
 		return api.ReplyResponse{}, errf(http.StatusBadRequest, "answer required")
 	}
 	answer = clip(answer, maxAnswerRunes)
@@ -1850,6 +1965,18 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 			return errf(http.StatusForbidden, "question #%d is addressed to another user", r.QuestionID)
 		}
 		out = api.ReplyResponse{OK: true, QuestionID: r.QuestionID}
+		if r.ToOperator {
+			if old != nil || kind == api.KindFYI {
+				return errf(http.StatusConflict, "message #%d waits for no answer: nothing to pass to your operator", r.QuestionID)
+			}
+			out.ToOperator = true
+			out.Note = "The asker sees that your operator has the question. Nothing in it is approved: wait for your operator, " +
+				"then send their answer with team_reply, initiator=operator."
+			if err := s.passToOperator(ctx, tx, r.QuestionID, to, clip(strings.TrimSpace(r.SessionID), 128)); err != nil {
+				return err
+			}
+			return s.touchPerson(ctx, tx, r.Actor)
+		}
 		settles, withdraws := r.Agreed && !agreed, agreed && !r.Agreed
 		if settles && kind != api.KindAgreement {
 			return errf(http.StatusBadRequest, "agreed: message #%d is not a proposal; answer it without agreed, or send your own "+
@@ -1927,6 +2054,18 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 	return out, err
 }
 
+// passToOperator marks a question that only the operator can answer: the asker sees it at once,
+// and it stays open for OperatorTTL (an expired one opens again). It is no answer: neither the
+// thread limit nor the stats count it. The session that passed it on, if known, is the one to
+// be reminded. Repeating it changes nothing.
+func (s *Service) passToOperator(ctx context.Context, q db, id int64, user, session string) error {
+	_, err := q.Exec(ctx, `UPDATE inbox SET handed_at=now(), status='delivered', delivered_at=COALESCE(delivered_at, now()),
+		  outcome_seen=false, expires_at=greatest(expires_at, now() + make_interval(secs => $4)),
+		  target_session=COALESCE((SELECT id FROM sessions WHERE id=$3 AND user_key=$2 AND kind<>'cron'), target_session)
+		WHERE id=$1 AND handed_at IS NULL`, id, user, session, s.cfg.OperatorTTL.Seconds())
+	return err
+}
+
 // dropAgreement removes the decision that the standing acceptance among answers left, also
 // from the handoff of the session that accepted; the feed says so to those who saw it.
 func (s *Service) dropAgreement(ctx context.Context, tx pgx.Tx, question int64, answers []api.Answer, sid, user, name, repo, task string) error {
@@ -1976,6 +2115,13 @@ type InboxItem struct {
 	// session, the only one its answer reaches (see target.go).
 	TargetSession string `json:"target_session,omitempty"`
 	FromSession   string `json:"from_session,omitempty"`
+	// TopicSession: the recipient's session closest to the topic, when it slept and the question
+	// went on to TargetSession.
+	TopicSession string `json:"topic_session,omitempty"`
+	// ToOperatorAt: the recipient's agent passed the question to its operator; not an answer.
+	ToOperatorAt *time.Time `json:"to_operator_at,omitempty"`
+	// Cut: a text is shortened (InboxOpen); InboxItemOf has it in full.
+	Cut bool `json:"cut,omitempty"`
 	// Kind is one of api.MessageKinds; Initiator who started it as declared ("" unknown).
 	Kind      string `json:"kind,omitempty"`
 	Initiator string `json:"initiator,omitempty"`
@@ -2018,8 +2164,11 @@ func (s *Service) InboxFor(ctx context.Context, user, session string) (map[strin
 		if err := s.followPoll(ctx, s.pool, user, session); err != nil {
 			return nil, err
 		}
+		if err := s.Woken(ctx, session, 0); err != nil {
+			return nil, err
+		}
 	}
-	if err := s.retarget(ctx, s.pool, user); err != nil {
+	if err := s.retarget(ctx, s.pool, user, session); err != nil {
 		return nil, err
 	}
 	out := map[string][]InboxItem{}
@@ -2045,6 +2194,93 @@ func (s *Service) InboxFor(ctx context.Context, user, session string) (map[strin
 			items = []InboxItem{}
 		}
 		out[name] = items
+	}
+	return out, nil
+}
+
+// InboxView is a part of the inbox a client asked for: View names it (InboxOpen, InboxItemOf). A
+// server older than v0.4.1 sends the whole inbox without it.
+type InboxView struct {
+	View   string      `json:"view,omitempty"`
+	ToMe   []InboxItem `json:"to_me"`
+	FromMe []InboxItem `json:"from_me"`
+	// More: there are more open items than listed.
+	More bool   `json:"more,omitempty"`
+	Note string `json:"note,omitempty"`
+}
+
+const (
+	ViewOpen = "open"
+	ViewOne  = "one"
+	// openListed caps each list of the open view, openRunes its texts
+	openListed = 20
+	openRunes  = 300
+)
+
+// InboxOpen lists, newest first and cut short, what is still open for a user: questions to them
+// and their own ones without an answer, messages for information not shown yet, and answers to
+// them that no session has shown (for a week). Nothing is marked delivered.
+func (s *Service) InboxOpen(ctx context.Context, user string) (InboxView, error) {
+	out := InboxView{View: ViewOpen}
+	user, err := s.CanonUser(ctx, user)
+	if err != nil {
+		return out, err
+	}
+	const open = `status IN ('pending','delivered') AND expires_at > now()`
+	for _, x := range []struct {
+		to    *[]InboxItem
+		where string
+	}{
+		{&out.ToMe, `to_user=$1 AND ` + open + ` AND (kind <> 'fyi' OR status='pending')`},
+		{&out.FromMe, `from_user=$1 AND ((` + open + ` AND kind <> 'fyi')
+			OR (status='answered' AND NOT outcome_seen AND answered_at > now() - interval '7 days'))`},
+	} {
+		rows, err := s.pool.Query(ctx, inboxSelect+` WHERE `+x.where+fmt.Sprintf(` ORDER BY id DESC LIMIT %d`, openListed+1), user)
+		if err != nil {
+			return out, err
+		}
+		items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (InboxItem, error) { return scanInbox(r) })
+		if err != nil {
+			return out, err
+		}
+		if len(items) > openListed {
+			items, out.More = items[:openListed], true
+		}
+		*x.to = append([]InboxItem{}, items...)
+		for i := range *x.to {
+			it := &(*x.to)[i]
+			short := func(t string) string {
+				c := clip(t, openRunes)
+				it.Cut = it.Cut || c != strings.TrimSpace(t)
+				return c
+			}
+			it.Question, it.AutoAnswer, it.Answers = short(it.Question), "", nil
+			if it.Answer != nil {
+				a := short(*it.Answer)
+				it.Answer = &a
+			}
+		}
+	}
+	return out, nil
+}
+
+// InboxItemOf returns one message to or from a user in full.
+func (s *Service) InboxItemOf(ctx context.Context, user string, id int64) (InboxView, error) {
+	out := InboxView{View: ViewOne, ToMe: []InboxItem{}, FromMe: []InboxItem{}}
+	user, err := s.CanonUser(ctx, user)
+	if err != nil {
+		return out, err
+	}
+	x, err := scanInbox(s.pool.QueryRow(ctx, inboxSelect+" WHERE id=$1 AND (to_user=$2 OR from_user=$2)", id, user))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return out, errf(http.StatusNotFound, "no message #%d in your inbox", id)
+	case err != nil:
+		return out, err
+	case x.To == user:
+		out.ToMe = append(out.ToMe, x)
+	default:
+		out.FromMe = append(out.FromMe, x)
 	}
 	return out, nil
 }

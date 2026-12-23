@@ -66,7 +66,9 @@ func operatorMark(on bool) string {
 
 // followEvent is one line of the follow stream: a new question to me or a new answer to mine.
 type followEvent struct {
-	key   string // "q<id>" for a question to me, "a<id>" for an answer to my question
+	// "q<id>" for a question to me, "a<id>" for an answer to my question, "h<id>" for my question
+	// passed to the operator
+	key   string
 	id    int64
 	ts    time.Time
 	line  string
@@ -109,6 +111,13 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 	}
 	for _, it := range in["from_me"] {
 		if it.Answer == nil {
+			if it.ToOperatorAt != nil && it.Status == "delivered" {
+				evs = append(evs, followEvent{key: fmt.Sprintf("h%d", it.ID), id: it.ID, ts: *it.ToOperatorAt, session: it.FromSession,
+					line: fmt.Sprintf("%s the agent of %s passed your question #%d to its operator; no answer yet   (question: «%s»)",
+						followPrefix, followText(it.To, 120), it.ID, followText(it.Question, 80)),
+					title: "teamx: вопрос передан оператору, " + followText(it.To, 60),
+					text:  followText(it.Question, notifyTextRunes)})
+			}
 			continue
 		}
 		ts := it.TS

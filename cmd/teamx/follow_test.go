@@ -387,6 +387,20 @@ func TestInboxFollowOnce(t *testing.T) {
 	}
 }
 
+// My question passed to the operator is news once, and no answer; the answer comes on its own.
+func TestFollowToOperator(t *testing.T) {
+	at, answer := time.Now(), "yes"
+	it := core.InboxItem{ID: 3, To: "alice@example.com", Question: "drop it?", Status: "delivered", ToOperatorAt: &at, FromSession: "b1"}
+	evs := followEvents(map[string][]core.InboxItem{"from_me": {it}})
+	if len(evs) != 1 || evs[0].key != "h3" || evs[0].question || !strings.Contains(evs[0].line, "no answer yet") {
+		t.Fatalf("%+v", evs)
+	}
+	it.Status, it.Answer = "answered", &answer
+	if evs = followEvents(map[string][]core.InboxItem{"from_me": {it}}); len(evs) != 1 || evs[0].key != "a3" {
+		t.Fatalf("%+v", evs)
+	}
+}
+
 // Of a person's sessions, each following its inbox with --once --session, only the one the
 // question is addressed to wakes up (where the person last wrote), and only the asking
 // session wakes up for the answer; `teamx inbox` without a session still lists everything.
@@ -432,7 +446,8 @@ func TestInboxFollowWakesOneSession(t *testing.T) {
 	defer cancel1()
 	out2, done2, cancel2 := follow("Alice", "alice@example.com", "A2")
 	defer cancel2()
-	e.as(t, "Bob", "bob@example.com") // asks from B1
+	e.as(t, "Bob", "bob@example.com") // asks from B1, about nothing one of Alice's sessions is closer to
+	t.Setenv("TEAMX_TASK", "main")
 	if _, err := e.run(t, "ask", "alice", "is T-9 merged?", "--session", "B1"); err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +494,7 @@ func TestInboxFollowWakesOneSession(t *testing.T) {
 	}
 	// a person's own inbox (no session) lists everything, as before
 	e.as(t, "Alice", "alice@example.com")
-	got, err := e.run(t, "inbox")
+	got, err := e.run(t, "inbox", "--all")
 	if err != nil || !strings.Contains(got, "is T-9 merged?") {
 		t.Fatalf("inbox: %q %v", got, err)
 	}

@@ -85,7 +85,7 @@ func TestMCPStdio(t *testing.T) {
 		`{"jsonrpc":"2.0","id":5,"method":"bogus"}`,
 		`not json`,
 	)
-	if len(res) != 5 || len(res[1].Result.Tools) != 8 || res[4].Error == nil || res[4].Error.Code != -32601 {
+	if len(res) != 5 || len(res[1].Result.Tools) != 9 || res[4].Error == nil || res[4].Error.Code != -32601 {
 		t.Fatalf("%+v", res)
 	}
 	if res[2].Result.IsError || !strings.Contains(res[2].Result.Content[0].Text, `"stored": true`) {

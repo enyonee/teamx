@@ -107,12 +107,14 @@ func (s *Service) Listen(ctx context.Context, ready func(), fn func(PushNote)) e
 const inboxSelect = `SELECT id, ts, from_user, to_user, repo, question, auto_answer,
 	CASE WHEN status IN ('pending','delivered') AND expires_at < now() THEN 'expired' ELSE status END,
 	answer, answered_at, expires_at, hops, COALESCE(target_session,''), from_session,
-	kind, initiator, answers, agreed_at IS NOT NULL FROM inbox`
+	kind, initiator, answers, agreed_at IS NOT NULL, handed_at,
+	CASE WHEN topic_session <> target_session THEN topic_session ELSE '' END FROM inbox`
 
 func scanInbox(r pgx.Row) (InboxItem, error) {
 	var x InboxItem
 	err := r.Scan(&x.ID, &x.TS, &x.From, &x.To, &x.Repo, &x.Question, &x.AutoAnswer, &x.Status, &x.Answer,
-		&x.AnsweredAt, &x.ExpiresAt, &x.Hops, &x.TargetSession, &x.FromSession, &x.Kind, &x.Initiator, &x.Answers, &x.Agreed)
+		&x.AnsweredAt, &x.ExpiresAt, &x.Hops, &x.TargetSession, &x.FromSession, &x.Kind, &x.Initiator, &x.Answers, &x.Agreed,
+		&x.ToOperatorAt, &x.TopicSession)
 	x.mark()
 	return x, err
 }
@@ -145,5 +147,5 @@ func (s *Service) FollowTouch(ctx context.Context, user, session string) error {
 			return err
 		}
 	}
-	return s.retarget(ctx, s.pool, user)
+	return s.retarget(ctx, s.pool, user, session)
 }

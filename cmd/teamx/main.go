@@ -68,12 +68,14 @@ Usage:
   teamx spool flush                             (deliver events queued by short-lived hooks)
   teamx now [--repo R] [--task T] [--all] [--json]       who is doing what (default: this repository)
   teamx ask <name> <question…> [--kind question|fyi|agreement] [--initiator agent|operator] [--json]  ask a teammate; stored context answers at once
-  teamx inbox [--json]                                   questions to you and your own questions
+  teamx announce <text…> --initiator operator [--json]   one message for information to the whole team
+  teamx inbox [<id> | --all] [--json]                    what is open: questions to you and your own; <id>: one in full; --all: closed too
   teamx inbox --follow [--once] [--session ID] [--interval 5s]  one line (and a desktop notification) per new question to you / answer to yours
   teamx quiet on|off|status [--session ID | --global]   quiet mode: the agent is not woken by teammates and does not answer them
   teamx private on|off|status [--session ID | --global] private mode: the session reads the team, shares nothing
   teamx whoami [--set-name NAME] [--set-email EMAIL]    who you are to the team (writes the client config)
   teamx reply <id> <answer…> [--agreed] [--initiator agent|operator] [--json]  answer a question (again, to add to it)
+  teamx reply <id> --to-operator                         no answer yet: the operator has been shown the question
   teamx remember <text…> [--kind decision|finding|lesson] [--json]
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
   teamx standup [--since 24h] [--repo R] [--all] [--user U] [--json]
@@ -126,7 +128,7 @@ func main() {
 		err = spoolCmd(args, os.Stdout)
 	case "healthcheck":
 		os.Exit(healthcheckCmd(args, os.Stdout, os.Stderr))
-	case "now", "ask", "inbox", "reply", "remember", "watch", "standup", "stats", "search":
+	case "now", "ask", "announce", "inbox", "reply", "remember", "watch", "standup", "stats", "search":
 		err = peopleCmd(cmd, args)
 	case "quiet":
 		cwd, _ := os.Getwd()
@@ -171,6 +173,13 @@ func serve(args []string) error {
 	dbURL := fs.String("database-url", env("TEAMX_DATABASE_URL", os.Getenv("DATABASE_URL")), "Postgres URL")
 	digest := fs.Int("digest-chars", 4200, "size bound of the session-start digest")
 	ttl := fs.Duration("question-ttl", 24*time.Hour, "an unanswered question expires after this long")
+	opTTL := fs.Duration("operator-ttl", 7*24*time.Hour, "a question passed to the operator expires after this long")
+	fyiTTL := fs.Duration("fyi-ttl", 30*24*time.Hour, "a message for information waits this long to be shown")
+	remind := fs.Duration("remind-after", 2*time.Hour, "remind the operator once of a question unanswered for this long")
+	sleep := fs.Duration("sleep-after", 15*time.Minute, "a question not shown for this long leaves a sleeping session on its topic for the latest one")
+	annIdle := fs.Duration("announce-idle", 30*24*time.Hour, "announcements leave out people not seen for this long")
+	annSkip := fs.String("announce-skip", env("TEAMX_ANNOUNCE_SKIP", strings.Join(core.DefaultConfig().AnnounceSkip, ",")),
+		"comma-separated patterns of keys and e-mails (test identities) announcements leave out")
 	hops := fs.Int("max-hops", 4, "longest chain of questions asked while answering questions")
 	threads := fs.Int("thread-limit", 10, "most messages (questions and answers) in one thread; then the agents take it to their operators")
 	idle := fs.Duration("session-idle", 2*time.Hour, "close an active session after this long without events")
@@ -198,7 +207,8 @@ func serve(args []string) error {
 		log.Info("migrations applied", "versions", applied)
 	}
 	svc := core.New(pool, core.Config{DigestChars: *digest, QuestionTTL: *ttl, MaxHops: *hops, ThreadLimit: *threads, SessionIdle: *idle,
-		HandoffRetention: *handoffs,
+		HandoffRetention: *handoffs, OperatorTTL: *opTTL, FYITTL: *fyiTTL, RemindAfter: *remind, SleepAfter: *sleep,
+		AnnounceIdle: *annIdle, AnnounceSkip: strings.FieldsFunc(*annSkip, func(r rune) bool { return r == ',' || r == ' ' }),
 		// the key comes only from the environment, so it never shows in the process list
 		Embed: core.EmbedConfig{URL: *embedURL, Model: *embedModel, APIKey: os.Getenv("TEAMX_EMBED_API_KEY")}})
 	if os.Getenv("TEAMX_EMBED_API_KEY") != "" && *embedEvery > 0 {
@@ -414,6 +424,8 @@ func (x *cli) runCmd(ctx context.Context, cmd string, args []string) error {
 		return x.nowCmd(args)
 	case "ask":
 		return x.ask(args)
+	case "announce":
+		return x.announce(args)
 	case "inbox":
 		return x.inboxCtx(ctx, args)
 	case "reply":

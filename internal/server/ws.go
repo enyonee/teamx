@@ -262,7 +262,18 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 			return
 		}
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		it, err := h.svc.InboxItemByID(qctx, n.ID)
+		// a question a follower gets stays with its session: recorded before the row is read, so
+		// one that has just gone on to another session is not sent to this one as well
+		var err error
+		for _, t := range ts {
+			if t.toMe && t.s.session != "" && err == nil {
+				err = h.svc.Woken(qctx, t.s.session, n.ID)
+			}
+		}
+		var it core.InboxItem
+		if err == nil {
+			it, err = h.svc.InboxItemByID(qctx, n.ID)
+		}
 		cancel()
 		if err != nil {
 			h.log.Warn("push: inbox item unreadable", "id", n.ID, "err", err)
@@ -275,6 +286,9 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 		toMe, _ := json.Marshal(core.PushFrame{Type: "inbox", ToMe: one})
 		fromMe, _ := json.Marshal(core.PushFrame{Type: "inbox", FromMe: one})
 		for _, t := range ts {
+			if t.toMe && t.s.session != "" && t.s.session != it.TargetSession {
+				continue
+			}
 			if t.toMe {
 				t.s.enqueue(wsMsg{b: toMe})
 			} else {

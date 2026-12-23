@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/enyonee/teamx/internal/guard"
 	"github.com/enyonee/teamx/internal/hook"
 	"github.com/enyonee/teamx/internal/ident"
+	"github.com/enyonee/teamx/internal/mcp"
 	"github.com/enyonee/teamx/internal/privacy"
 	"github.com/enyonee/teamx/internal/redact"
 	"github.com/enyonee/teamx/internal/spool"
@@ -213,6 +215,7 @@ func (x *cli) nowCmd(args []string) error {
 		if s.Waiting != "" {
 			head += " — " + s.Waiting
 		}
+		head += " — teamx " + cmp.Or(s.ClientVersion, "unknown")
 		fmt.Fprintln(x.out, head)
 		field := func(label, v string) {
 			if strings.TrimSpace(v) != "" {
@@ -286,6 +289,53 @@ func (x *cli) ask(args []string) error {
 	return nil
 }
 
+// ---------------------------------------------------------------- announce
+
+// announce sends one message for information to the whole team. --initiator operator has to be
+// given: without it an agent could announce without having been told to.
+func (x *cli) announce(args []string) error {
+	fs := newFlags("announce", x.errw)
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	session := fs.String("session", "", "the agent session that sends it")
+	initiator := fs.String("initiator", "", "operator: a person decided to send it (required)")
+	rest, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	text := strings.TrimSpace(strings.Join(rest, " "))
+	if text == "" {
+		return errors.New("usage: teamx announce <text…> --initiator operator [--session ID] [--json]")
+	}
+	if err := x.refusePrivate("announce"); err != nil {
+		return err
+	}
+	var out api.AnnounceResponse
+	err = x.call("POST", "/v1/announce", api.AnnounceRequest{Actor: x.actor(), Text: redact.String(text), Repo: ident.Repo(x.cwd),
+		Task: ident.Task(x.cwd), SessionID: *session, Initiator: *initiator}, &out)
+	if client.NoRoute(err) {
+		return errors.New(api.OldNoAnnounce)
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return x.printJSON(out)
+	}
+	fmt.Fprintf(x.out, "In the inbox of %d, for information:\n", len(out.Recipients))
+	for _, p := range out.Recipients {
+		again := ""
+		if p.Duplicate {
+			again = " — had it already"
+		}
+		fmt.Fprintf(x.out, "  %s (%s)%s\n", oneLine(p.Name, 120), p.UserKey, again)
+	}
+	for _, p := range out.Failed {
+		fmt.Fprintf(x.out, "  NOT sent to %s\n", oneLine(p, 200))
+	}
+	fmt.Fprintln(x.out, out.Note)
+	return nil
+}
+
 // ---------------------------------------------------------------- inbox
 
 func (x *cli) inbox(args []string) error { return x.inboxCtx(context.Background(), args) }
@@ -298,13 +348,21 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	once := fs.Bool("once", false, "--follow: exit after the first new item (network warnings go to stderr)")
 	session := fs.String("session", "", "--follow: the agent session (state between --once restarts, quiet mode)")
 	notifier := fs.Bool("notifier", false, "--follow: run as the user's one background desktop notifier (Codex hooks start it)")
+	all := fs.Bool("all", false, "the latest messages, closed ones too (default: only what is open)")
 	life := fs.Duration("for", 0, "--follow: stop after this long (0: run until stopped)")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) > 0 || (*follow && *asJSON) || ((*once || *notifier || *life != 0 || *session != "") && !*follow) || *life < 0 {
-		return errors.New("usage: teamx inbox [--json] | teamx inbox --follow [--once | --notifier] [--session ID] [--for 12h] [--interval 5s]")
+	var id int64
+	if len(rest) == 1 && !*all && !*follow {
+		if id, err = strconv.ParseInt(strings.TrimPrefix(rest[0], "#"), 10, 64); err != nil || id <= 0 {
+			return fmt.Errorf("%q is not a question id: see `teamx inbox`", rest[0])
+		}
+		rest = nil
+	}
+	if len(rest) > 0 || (*follow && (*asJSON || *all)) || ((*once || *notifier || *life != 0 || *session != "") && !*follow) || *life < 0 {
+		return errors.New("usage: teamx inbox [<id> | --all] [--json] | teamx inbox --follow [--once | --notifier] [--session ID] [--for 12h] [--interval 5s]")
 	}
 	if *follow {
 		if *interval < time.Second {
@@ -342,15 +400,24 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 		return x.followInbox(ctx, o)
 	}
 	me := x.actor()
-	var out map[string][]core.InboxItem
-	if err := x.call("GET", "/v1/inbox?"+url.Values{"user": {me.Key()}}.Encode(), nil, &out); err != nil {
-		return err
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := mcp.Inbox(cctx, x.c, me.Key(), id, *all)
+	if err != nil {
+		return x.friendly(err)
 	}
 	if *asJSON {
 		return x.printJSON(out)
 	}
 	fmt.Fprintf(x.out, "Inbox of %s\n", me.Key())
-	toMe := out["to_me"]
+	if out.Note != "" {
+		fmt.Fprintln(x.out, out.Note)
+	}
+	text := func(s string) string { return oneLine(s, 300) }
+	if id != 0 {
+		text = func(s string) string { return strings.TrimSpace(indentBlock(s, "     ")) }
+	}
+	toMe := out.ToMe
 	open := 0
 	for _, it := range toMe {
 		if it.Kind != api.KindFYI && (it.Status == "pending" || it.Status == "delivered") {
@@ -363,23 +430,32 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	}
 	for _, it := range toMe {
 		fmt.Fprintf(x.out, "  #%d from %s, %s — %s\n", it.ID, it.From, x.age(it.TS.Format(time.RFC3339)), itemStatus(it))
-		fmt.Fprintf(x.out, "     %s\n", oneLine(it.Question, 300))
+		fmt.Fprintf(x.out, "     %s\n", text(it.Question))
+		if it.TopicSession != "" {
+			fmt.Fprintf(x.out, "     closer to it: session %s, which has not woken up\n", oneLine(it.TopicSession, 8))
+		}
 		if it.Answer != nil {
-			fmt.Fprintf(x.out, "     your answer: %s\n", oneLine(*it.Answer, 300))
+			fmt.Fprintf(x.out, "     your answer: %s\n", text(*it.Answer))
 		} else if it.Status != "expired" && it.Kind != api.KindFYI {
 			fmt.Fprintf(x.out, "     reply: teamx reply %d <your answer>\n", it.ID)
 		}
 	}
-	fmt.Fprintf(x.out, "\nYour questions (%d):\n", len(out["from_me"]))
-	if len(out["from_me"]) == 0 {
+	fmt.Fprintf(x.out, "\nYour questions (%d):\n", len(out.FromMe))
+	if len(out.FromMe) == 0 {
 		fmt.Fprintln(x.out, "  none")
 	}
-	for _, it := range out["from_me"] {
+	for _, it := range out.FromMe {
 		fmt.Fprintf(x.out, "  #%d to %s, %s — %s\n", it.ID, it.To, x.age(it.TS.Format(time.RFC3339)), itemStatus(it))
-		fmt.Fprintf(x.out, "     %s\n", oneLine(it.Question, 300))
+		fmt.Fprintf(x.out, "     %s\n", text(it.Question))
 		if it.Answer != nil {
-			fmt.Fprintf(x.out, "     answer: %s\n", oneLine(*it.Answer, 300))
+			fmt.Fprintf(x.out, "     answer: %s\n", text(*it.Answer))
 		}
+	}
+	if out.More {
+		fmt.Fprintln(x.out, "\nMore is open than listed: answer these first.")
+	}
+	if out.View == core.ViewOpen {
+		fmt.Fprintln(x.out, "\nOnly what is open, cut short. In full: teamx inbox <id>; closed ones too: teamx inbox --all.")
 	}
 	return nil
 }
@@ -387,6 +463,8 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 // itemStatus is the status of an inbox item with its kind.
 func itemStatus(it core.InboxItem) string {
 	switch {
+	case it.ToOperatorAt != nil && it.Status == "delivered":
+		return "passed to the operator, no answer yet"
 	case it.Agreed:
 		return "agreed"
 	case it.Kind == api.KindFYI:
@@ -403,13 +481,15 @@ func (x *cli) reply(args []string) error {
 	fs := newFlags("reply", x.errw)
 	asJSON := fs.Bool("json", false, "machine-readable output")
 	agreed := fs.Bool("agreed", false, "accept the proposal (kind agreement): it is recorded as a decision")
+	toOperator := fs.Bool("to-operator", false, "no answer yet: only the operator can give it, and they have been shown the question")
 	initiator := fs.String("initiator", "", "whose answer it is: agent or operator (empty: unknown)")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(rest) < 2 {
-		return errors.New("usage: teamx reply <question id> <answer…> [--agreed] [--initiator agent|operator] [--json]   (ids: teamx inbox)")
+	if *toOperator != (len(rest) == 1) || len(rest) == 0 {
+		return errors.New("usage: teamx reply <question id> <answer…> [--agreed] [--initiator agent|operator] [--json] | " +
+			"teamx reply <question id> --to-operator   (ids: teamx inbox)")
 	}
 	if err := x.refusePrivate("reply"); err != nil {
 		return err
@@ -420,7 +500,10 @@ func (x *cli) reply(args []string) error {
 	}
 	var out api.ReplyResponse
 	err = x.call("POST", "/v1/reply", api.ReplyRequest{Actor: x.actor(), QuestionID: id,
-		Answer: redact.String(strings.Join(rest[1:], " ")), Agreed: *agreed, Initiator: *initiator}, &out)
+		Answer: redact.String(strings.Join(rest[1:], " ")), Agreed: *agreed, ToOperator: *toOperator, Initiator: *initiator}, &out)
+	if *toOperator && client.AnswerRequired(err) {
+		return errors.New(api.OldNoToOperator)
+	}
 	if err != nil {
 		return err
 	}
@@ -433,6 +516,8 @@ func (x *cli) reply(args []string) error {
 	}
 	if old != "" {
 		fmt.Fprintln(x.out, old)
+	} else if out.ToOperator {
+		fmt.Fprintf(x.out, "Question #%d is marked as passed to the operator; the asker sees it. It still needs an answer.\n", id)
 	} else if out.AlreadyAnswered {
 		fmt.Fprintf(x.out, "Question #%d already has this answer; nothing was added.\n", id)
 	} else if out.Agreed && *initiator == api.ByAgent {
