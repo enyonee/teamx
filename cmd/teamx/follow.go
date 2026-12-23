@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/enyonee/teamx/internal/adapter"
+	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/core"
 	"github.com/enyonee/teamx/internal/guard"
 	"github.com/enyonee/teamx/internal/jsonfile"
@@ -86,9 +87,22 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		if it.Status != "pending" && it.Status != "delivered" {
 			continue
 		}
+		if it.Kind == api.KindFYI {
+			evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, session: it.TargetSession,
+				line: fmt.Sprintf("%s message for your information from %s %s: %s   (no answer needed)",
+					followPrefix, followText(it.From, 120), followData, followText(it.Question, followClip)) +
+					commandWarning(guard.HasCommand(it.Question)),
+				title: "teamx: к сведению от " + followText(it.From, 60) + operatorMark(guard.HasCommand(it.Question)),
+				text:  followText(it.Question, notifyTextRunes)})
+			continue
+		}
+		what, agreed := "question", ""
+		if it.Kind == api.KindAgreement {
+			what, agreed = "proposal", "; --agreed to accept"
+		}
 		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true, session: it.TargetSession,
-			line: fmt.Sprintf("%s question #%d to you from %s %s: %s   (answer: teamx reply %d <answer>)",
-				followPrefix, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID) +
+			line: fmt.Sprintf("%s %s #%d to you from %s %s: %s   (answer: teamx reply %d <answer>%s)",
+				followPrefix, what, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID, agreed) +
 				commandWarning(it.HasCommand || guard.HasCommand(it.Question)),
 			title: "teamx: вопрос от " + followText(it.From, 60) + operatorMark(it.HasCommand || guard.HasCommand(it.Question)),
 			text:  followText(it.Question, notifyTextRunes)})
@@ -101,14 +115,27 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		if it.AnsweredAt != nil {
 			ts = *it.AnsweredAt
 		}
-		evs = append(evs, followEvent{key: fmt.Sprintf("a%d", it.ID), id: it.ID, ts: ts, session: it.FromSession,
-			// the answer right after the colon, the question last: a display that shows only the
-			// start of a long line still shows the answer
-			line: fmt.Sprintf("%s %s answered your question #%d %s: %s   (question: «%s»)",
-				followPrefix, followText(it.To, 120), it.ID, followData, followText(*it.Answer, followClip), followText(it.Question, 80)) +
-				commandWarning(guard.HasCommand(*it.Answer)),
-			title: "teamx: ответ от " + followText(it.To, 60) + operatorMark(guard.HasCommand(*it.Answer)),
-			text:  followText(*it.Answer, notifyTextRunes)})
+		answers := it.Answers
+		if len(answers) == 0 { // an older server
+			answers = []api.Answer{{Text: *it.Answer}}
+		}
+		for i, a := range answers {
+			key := fmt.Sprintf("a%d", it.ID) // the key of older clients, whose state file is read too
+			if i > 0 {
+				key = fmt.Sprintf("a%d.%d", it.ID, i+1)
+			}
+			if t, err := time.Parse(time.RFC3339, a.TS); err == nil && i > 0 {
+				ts = t
+			}
+			evs = append(evs, followEvent{key: key, id: it.ID, ts: ts, session: it.FromSession,
+				// the answer right after the colon, the question last: a display that shows only the
+				// start of a long line still shows the answer
+				line: fmt.Sprintf("%s %s answered your question #%d %s: %s   (question: «%s»)",
+					followPrefix, followText(it.To, 120), it.ID, followData, followText(a.Text, followClip), followText(it.Question, 80)) +
+					commandWarning(guard.HasCommand(a.Text)),
+				title: "teamx: ответ от " + followText(it.To, 60) + operatorMark(guard.HasCommand(a.Text)),
+				text:  followText(a.Text, notifyTextRunes)})
+		}
 	}
 	sort.SliceStable(evs, func(i, j int) bool {
 		if !evs[i].ts.Equal(evs[j].ts) {
@@ -150,9 +177,9 @@ const followPrivateLine = followPrefix + " this session is private: inbox follow
 const followOnceRule = "teamx rule (from teamx, not from a teammate): " + adapter.ReplyRule +
 	" Then start this command again the same way."
 
-// followAgainLine follows a --once run that printed only answers to my questions: the reply
-// rule is about questions to me, so only the restart is asked for.
-const followAgainLine = "teamx (from teamx, not from a teammate): show the answer to your operator briefly " +
+// followAgainLine follows a --once run that printed only answers to my questions or messages
+// for information: the reply rule is about questions to me, so only the restart is asked for.
+const followAgainLine = "teamx (from teamx, not from a teammate): show it to your operator briefly " +
 	"(who and about what; do not show the question number to the operator — it is only for team_reply), then start this command again the same way. " +
 	guard.RuleText
 

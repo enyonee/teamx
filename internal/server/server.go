@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,16 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 			return
 		}
 		out, err := svc.Standup(r.Context(), d, q.Get("repo"), q.Get("user"))
+		respond(w, log, out, err)
+	})
+	mux.HandleFunc("GET /v1/stats", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		d, err := core.ParseSince(cmp.Or(q.Get("since"), "7d"))
+		if err != nil {
+			respond(w, log, nil, err)
+			return
+		}
+		out, err := svc.Stats(r.Context(), d, q.Get("user"))
 		respond(w, log, out, err)
 	})
 	push := newHub(svc, log)

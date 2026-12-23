@@ -215,8 +215,8 @@ func overlapLines(items []overlapItem) []string {
 	if len(groups) == 0 {
 		return nil
 	}
-	lines := []string{"Overlaps with teammates' live sessions (nothing is locked: agree with them who changes what, " +
-		"team_ask if needed):"}
+	lines := []string{"Overlaps with teammates' live sessions (nothing is locked: agree with them yourself who changes " +
+		"what, team_ask with kind=agreement):"}
 	for i, g := range groups {
 		if i == overlapOthers {
 			lines = append(lines, fmt.Sprintf("- (%d more sessions overlap: team_now shows them)", len(groups)-overlapOthers))

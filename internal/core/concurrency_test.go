@@ -2,10 +2,12 @@ package core_test
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/enyonee/teamx/internal/api"
@@ -112,7 +114,8 @@ func TestConcurrentRetriesOfOneEvent(t *testing.T) {
 	}
 }
 
-func TestConcurrentRepliesFirstWins(t *testing.T) {
+// Concurrent answers to one question are all stored, each once, up to the thread limit.
+func TestConcurrentReplies(t *testing.T) {
 	pool := testpg.Pool(t)
 	s := core.New(pool, core.Config{})
 	ev(t, s, api.SessionStart, "a1", alice, nil)
@@ -122,36 +125,28 @@ func TestConcurrentRepliesFirstWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	const n = 12
-	first := make([]bool, n)
+	var stored, limited atomic.Int32
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
 			r, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: q.QuestionID, Answer: fmt.Sprintf("port %d", 8000+i)})
-			if err != nil {
-				t.Error(err)
+			switch {
+			case err == nil && !r.AlreadyAnswered:
+				stored.Add(1)
+			case core.StatusOf(err) == http.StatusConflict:
+				limited.Add(1)
+			default:
+				t.Error(r, err)
 			}
-			first[i] = !r.AlreadyAnswered
 		})
 	}
 	wg.Wait()
-	winner := -1
-	for i, f := range first {
-		if f {
-			if winner >= 0 {
-				t.Fatalf("two first answers: %d and %d", winner, i)
-			}
-			winner = i
-		}
-	}
-	var answer string
-	_ = pool.QueryRow(ctx, "SELECT answer FROM inbox WHERE id=$1", q.QuestionID).Scan(&answer)
-	if winner < 0 || answer != fmt.Sprintf("port %d", 8000+winner) {
-		t.Fatalf("winner %d, stored answer %q", winner, answer)
-	}
-	var events int
+	// the question and nine answers make the ten messages of a thread
+	var answers, events int
+	_ = pool.QueryRow(ctx, "SELECT jsonb_array_length(answers) FROM inbox WHERE id=$1", q.QuestionID).Scan(&answers)
 	_ = pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE kind='answer'").Scan(&events)
-	if events != 1 {
-		t.Fatalf("answer events: %d", events)
+	if stored.Load() != 9 || limited.Load() != 3 || answers != 9 || events != 9 {
+		t.Fatalf("stored %d, limited %d, answers %d, events %d", stored.Load(), limited.Load(), answers, events)
 	}
 }
 

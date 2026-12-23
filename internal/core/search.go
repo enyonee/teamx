@@ -70,7 +70,7 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 	if s.cfg.Embed.enabled() {
 		n = min(limit*3, searchCandidates)
 		semc = make(chan []semHit, 1)
-		go func() { semc <- s.semantic(ctx, query, repo, n) }()
+		go func() { semc <- s.semantic(ctx, query, repo, "", n) }()
 	}
 	for _, op := range []string{" & ", " | "} {
 		if op == " | " && len(terms) == 1 {

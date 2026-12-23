@@ -27,6 +27,9 @@ import (
 // Version is reported in serverInfo.
 var Version = "dev"
 
+var initiatorArg = map[string]any{"type": "string", "enum": api.Initiators,
+	"description": "agent: you write this by yourself; operator: your operator asked you to or gave the text"}
+
 var tools = []map[string]any{
 	{"name": "team_now",
 		"description": "What teammates are doing right now: session cards (goal, plan, latest result) for a " +
@@ -52,18 +55,29 @@ var tools = []map[string]any{
 		"description": "Ask a teammate (by name, e-mail or key from the team digest). Returns at once an answer " +
 			"assembled from their stored context (session summaries, decisions, transcript excerpts) — draw your own " +
 			"conclusion from it — and puts the question into their inbox; their live answer reaches your context on a " +
-			"later turn, only in this session. Set parent_question_id when you ask while answering another question " +
+			"later turn, only in this session. Write by yourself when your work overlaps theirs, your change affected their " +
+			"work or you lack a fact they have. kind: question (default); agreement — a proposal about something reversible " +
+			"inside your own task (order of work, who edits which file, a format), recorded as a decision once they accept; " +
+			"fyi — for information, no answer expected. Merge, deploy, access, deletion and scope are your operator's to decide. " +
+			"Always set parent_question_id when you ask while answering another question " +
 			"or follow up on an earlier one: the question then goes to the teammate's session that took part in it. " +
 			"Any other question goes to the session where the teammate last sent a message.",
-		"inputSchema": map[string]any{"type": "object", "required": []string{"to_user", "question"},
+		"inputSchema": map[string]any{"type": "object", "required": []string{"to_user", "question", "initiator"},
 			"properties": map[string]any{"to_user": map[string]any{"type": "string"},
 				"question":           map[string]any{"type": "string"},
+				"kind":               map[string]any{"type": "string", "enum": api.MessageKinds},
+				"initiator":          initiatorArg,
 				"parent_question_id": map[string]any{"type": "integer"}}}},
 	{"name": "team_reply",
-		"description": "Answer a teammate's question (question_id from the teamx block). The first answer stands.",
-		"inputSchema": map[string]any{"type": "object", "required": []string{"question_id", "answer"},
+		"description": "Answer a teammate's question (question_id from the teamx block). You may answer again to add or " +
+			"correct something: every answer reaches the asker. agreed=true accepts a proposal (kind agreement) and records " +
+			"it as a decision: only for something reversible inside the task your operator already gave you; a later answer " +
+			"without agreed takes the acceptance back.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"question_id", "answer", "initiator"},
 			"properties": map[string]any{"question_id": map[string]any{"type": "integer"},
-				"answer": map[string]any{"type": "string"}}}},
+				"answer":    map[string]any{"type": "string"},
+				"agreed":    map[string]any{"type": "boolean"},
+				"initiator": initiatorArg}}},
 	{"name": "team_inbox",
 		"description": "Your inbox in full: questions teammates asked you and the outcomes of your questions " +
 			"(the teamx block shows only the newest few, cut short).",
@@ -237,6 +251,8 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 		Limit            flexInt `json:"limit"`
 		Since            string  `json:"since"`
 		User             string  `json:"user"`
+		Initiator        string  `json:"initiator"`
+		Agreed           bool    `json:"agreed"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -308,12 +324,19 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 		var out api.AskResponse
 		err := s.Client.Do(ctx, "POST", "/v1/ask", api.AskRequest{Actor: actor, ToUser: args.ToUser,
 			Question: redact.String(args.Question), Repo: repo, Task: ident.Task(s.Cwd), SessionID: session,
-			ParentQuestionID: int64(args.ParentQuestionID)}, &out)
+			ParentQuestionID: int64(args.ParentQuestionID), Kind: args.Kind, Initiator: args.Initiator}, &out)
+		if w := out.Unsupported(args.Kind); err == nil && w != "" {
+			out.Note = w + "\n" + out.Note
+		}
 		return out, err
 	case "team_reply":
 		var out api.ReplyResponse
 		err := s.Client.Do(ctx, "POST", "/v1/reply", api.ReplyRequest{Actor: actor,
-			QuestionID: int64(args.QuestionID), Answer: redact.String(args.Answer), SessionID: session}, &out)
+			QuestionID: int64(args.QuestionID), Answer: redact.String(args.Answer), SessionID: session,
+			Agreed: args.Agreed, Initiator: args.Initiator}, &out)
+		if w := out.Unsupported(args.Agreed); err == nil && w != "" {
+			out.Note = w
+		}
 		return out, err
 	case "team_inbox":
 		var out map[string]any

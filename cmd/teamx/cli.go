@@ -232,12 +232,14 @@ func (x *cli) ask(args []string) error {
 	fs := newFlags("ask", x.errw)
 	asJSON := fs.Bool("json", false, "machine-readable output")
 	session := fs.String("session", "", "the asking agent session: only it gets the answer (none: see teamx inbox)")
+	kind := fs.String("kind", api.KindQuestion, "question, fyi (for information, no answer) or agreement (a proposal)")
+	initiator := fs.String("initiator", "", "who started it: agent or operator (empty: unknown)")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(rest) < 2 {
-		return errors.New(`usage: teamx ask <name|e-mail> <question…> [--session ID] [--json]   (names come from "teamx now")`)
+		return errors.New(`usage: teamx ask <name|e-mail> <question…> [--kind question|fyi|agreement] [--initiator agent|operator] [--session ID] [--json]   (names come from "teamx now")`)
 	}
 	if err := x.refusePrivate("ask"); err != nil {
 		return err
@@ -245,11 +247,16 @@ func (x *cli) ask(args []string) error {
 	to, question := rest[0], strings.Join(rest[1:], " ")
 	var out api.AskResponse
 	err = x.call("POST", "/v1/ask", api.AskRequest{Actor: x.actor(), ToUser: to, Question: redact.String(question),
-		Repo: ident.Repo(x.cwd), Task: ident.Task(x.cwd), SessionID: *session}, &out)
+		Repo: ident.Repo(x.cwd), Task: ident.Task(x.cwd), SessionID: *session, Kind: *kind,
+		Initiator: *initiator}, &out)
 	if err != nil {
 		return err
 	}
+	old := out.Unsupported(*kind)
 	if *asJSON {
+		if old != "" {
+			fmt.Fprintln(x.errw, old)
+		}
 		return x.printJSON(out)
 	}
 	if out.Duplicate {
@@ -261,6 +268,11 @@ func (x *cli) ask(args []string) error {
 		fmt.Fprintln(x.out, "They have a live session: the question reaches it on its next turn.")
 	} else {
 		fmt.Fprintln(x.out, "They have no live session: the question waits in their inbox until they start one.")
+	}
+	if old != "" {
+		fmt.Fprintln(x.out, old)
+	} else if *kind == api.KindFYI {
+		return nil // nothing was asked: no stored context, no answer to wait for
 	}
 	if strings.TrimSpace(out.AutoAnswer) != "" {
 		fmt.Fprintf(x.out, "\nFrom their stored context (not their own words):\n%s\n", indentBlock(out.AutoAnswer, "  "))
@@ -341,7 +353,7 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	toMe := out["to_me"]
 	open := 0
 	for _, it := range toMe {
-		if it.Status == "pending" || it.Status == "delivered" {
+		if it.Kind != api.KindFYI && (it.Status == "pending" || it.Status == "delivered") {
 			open++
 		}
 	}
@@ -350,11 +362,11 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 		fmt.Fprintln(x.out, "  none")
 	}
 	for _, it := range toMe {
-		fmt.Fprintf(x.out, "  #%d from %s, %s — %s\n", it.ID, it.From, x.age(it.TS.Format(time.RFC3339)), it.Status)
+		fmt.Fprintf(x.out, "  #%d from %s, %s — %s\n", it.ID, it.From, x.age(it.TS.Format(time.RFC3339)), itemStatus(it))
 		fmt.Fprintf(x.out, "     %s\n", oneLine(it.Question, 300))
 		if it.Answer != nil {
 			fmt.Fprintf(x.out, "     your answer: %s\n", oneLine(*it.Answer, 300))
-		} else if it.Status != "expired" {
+		} else if it.Status != "expired" && it.Kind != api.KindFYI {
 			fmt.Fprintf(x.out, "     reply: teamx reply %d <your answer>\n", it.ID)
 		}
 	}
@@ -363,7 +375,7 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 		fmt.Fprintln(x.out, "  none")
 	}
 	for _, it := range out["from_me"] {
-		fmt.Fprintf(x.out, "  #%d to %s, %s — %s\n", it.ID, it.To, x.age(it.TS.Format(time.RFC3339)), it.Status)
+		fmt.Fprintf(x.out, "  #%d to %s, %s — %s\n", it.ID, it.To, x.age(it.TS.Format(time.RFC3339)), itemStatus(it))
 		fmt.Fprintf(x.out, "     %s\n", oneLine(it.Question, 300))
 		if it.Answer != nil {
 			fmt.Fprintf(x.out, "     answer: %s\n", oneLine(*it.Answer, 300))
@@ -372,17 +384,32 @@ func (x *cli) inboxCtx(ctx context.Context, args []string) error {
 	return nil
 }
 
+// itemStatus is the status of an inbox item with its kind.
+func itemStatus(it core.InboxItem) string {
+	switch {
+	case it.Agreed:
+		return "agreed"
+	case it.Kind == api.KindFYI:
+		return "for information"
+	case it.Kind == api.KindAgreement:
+		return "proposal, " + it.Status
+	}
+	return it.Status
+}
+
 // ---------------------------------------------------------------- reply
 
 func (x *cli) reply(args []string) error {
 	fs := newFlags("reply", x.errw)
 	asJSON := fs.Bool("json", false, "machine-readable output")
+	agreed := fs.Bool("agreed", false, "accept the proposal (kind agreement): it is recorded as a decision")
+	initiator := fs.String("initiator", "", "whose answer it is: agent or operator (empty: unknown)")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(rest) < 2 {
-		return errors.New("usage: teamx reply <question id> <answer…> [--json]   (ids: teamx inbox)")
+		return errors.New("usage: teamx reply <question id> <answer…> [--agreed] [--initiator agent|operator] [--json]   (ids: teamx inbox)")
 	}
 	if err := x.refusePrivate("reply"); err != nil {
 		return err
@@ -393,15 +420,27 @@ func (x *cli) reply(args []string) error {
 	}
 	var out api.ReplyResponse
 	err = x.call("POST", "/v1/reply", api.ReplyRequest{Actor: x.actor(), QuestionID: id,
-		Answer: redact.String(strings.Join(rest[1:], " "))}, &out)
+		Answer: redact.String(strings.Join(rest[1:], " ")), Agreed: *agreed, Initiator: *initiator}, &out)
 	if err != nil {
 		return err
 	}
+	old := out.Unsupported(*agreed)
 	if *asJSON {
+		if old != "" {
+			fmt.Fprintln(x.errw, old)
+		}
 		return x.printJSON(out)
 	}
-	if out.AlreadyAnswered {
-		fmt.Fprintf(x.out, "Question #%d already has an answer; the first answer stands, yours was not stored.\n", id)
+	if old != "" {
+		fmt.Fprintln(x.out, old)
+	} else if out.AlreadyAnswered {
+		fmt.Fprintf(x.out, "Question #%d already has this answer; nothing was added.\n", id)
+	} else if out.Agreed && *initiator == api.ByAgent {
+		fmt.Fprintf(x.out, "Agreed on #%d. %s\n", id, out.Note)
+	} else if out.Agreed {
+		fmt.Fprintf(x.out, "Agreed on #%d; recorded as a decision. The asker sees it on their next turn.\n", id)
+	} else if out.Withdrawn {
+		fmt.Fprintf(x.out, "Took back the agreement on #%d; its decision is no longer listed. The asker sees it on their next turn.\n", id)
 	} else {
 		fmt.Fprintf(x.out, "Answered question #%d. The asker sees it on their next turn.\n", id)
 	}
