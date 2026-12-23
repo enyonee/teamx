@@ -130,7 +130,7 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 			answers = []api.Answer{{Text: *it.Answer}}
 		}
 		for i, a := range answers {
-			key := fmt.Sprintf("a%d", it.ID) // the key of older clients, whose state file is read too
+			key := fmt.Sprintf("a%d", it.ID) // the key of older clients
 			if i > 0 {
 				key = fmt.Sprintf("a%d.%d", it.ID, i+1)
 			}
@@ -253,7 +253,9 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 	state := ""
 	if o.once && o.stateDir != "" {
 		sum := sha256.Sum256([]byte(me.Key() + "\x00" + x.c.URL + "\x00" + o.session))
-		state = filepath.Join(o.stateDir, "inbox-follow-"+hex.EncodeToString(sum[:8])+".json")
+		// "follow2": v0.4.0 kept a waiting question as seen without printing it, so its
+		// state file must not be taken over after an update
+		state = filepath.Join(o.stateDir, "inbox-follow2-"+hex.EncodeToString(sum[:8])+".json")
 	}
 	seen := map[string]bool{}
 	baseline := false

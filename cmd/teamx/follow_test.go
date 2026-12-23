@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -406,6 +408,28 @@ func TestInboxFollowPrintsWaiting(t *testing.T) {
 		if got := out.String(); err != nil || !strings.Contains(got, want) || strings.Contains(got, "#1 ") || (want == "") != (got == "") {
 			t.Fatalf("session %q: %q %v", session, got, err)
 		}
+	}
+}
+
+// v0.4.0 recorded a waiting question in its state file without printing it: right after an
+// update that file must not hide the question.
+func TestInboxFollowIgnoresOldState(t *testing.T) {
+	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{"to_me": {
+		q(2, "bob@example.com", "alice@example.com", "waits", "pending", nil)}}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("TEAMX_USER_EMAIL", "alice@example.com")
+	t.Setenv("TEAMX_CONFIG", "")
+	var out, errw syncBuf
+	x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &errw, now: time.Now}
+	dir := t.TempDir()
+	sum := sha256.Sum256([]byte(x.actor().Key() + "\x00" + srv.URL + "\x00s1"))
+	saveFollowState(filepath.Join(dir, "inbox-follow-"+hex.EncodeToString(sum[:8])+".json"), map[string]bool{"q2": true})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := x.followInbox(ctx, followOpts{interval: 10 * time.Millisecond, once: true, session: "s1", stateDir: dir})
+	if got := out.String(); err != nil || !strings.Contains(got, "question #2 to you") {
+		t.Fatalf("%q %v", got, err)
 	}
 }
 
