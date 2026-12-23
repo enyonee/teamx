@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/redact"
@@ -87,9 +89,11 @@ func queryDecisions(ctx context.Context, q db, where string, args ...any) ([]*de
 	})
 }
 
-// lockDecisions locks decisions and returns those that exist, as they are after the lock.
+// lockDecisions locks decisions and returns those that exist, as they are after the lock. Not FOR
+// UPDATE: that would also wait for prompts recording what they showed (the foreign key of
+// knowledge_seen), and they for it, up to a deadlock.
 func lockDecisions(ctx context.Context, q db, ids []int64) (map[int64]*decision, error) {
-	ds, err := queryDecisions(ctx, q, "id = ANY($1) ORDER BY id FOR UPDATE", ids)
+	ds, err := queryDecisions(ctx, q, "id = ANY($1) ORDER BY id FOR NO KEY UPDATE", ids)
 	out := map[int64]*decision{}
 	for _, d := range ds {
 		out[d.ID] = d
@@ -140,20 +144,27 @@ func (s *Service) addKnowledge(ctx context.Context, q db, n newDecision) (record
 	if len(targets) > maxSupersedes {
 		return out, errf(http.StatusBadRequest, "supersedes: at most %d decisions at once", maxSupersedes)
 	}
-	// a repetition stands for the decision it repeats
-	var same int64
-	err := q.QueryRow(ctx, `SELECT COALESCE((SELECT o.id FROM knowledge o WHERE o.id=knowledge.duplicate_of), id) FROM knowledge
-		WHERE repo=$1 AND norm_key=$2 ORDER BY (`+knowledgeActive+`) DESC, id LIMIT 1`, n.repo, nk).Scan(&same)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return out, err
-	}
 	var old *decision
 	var locked map[int64]*decision
-	if same != 0 || len(targets) > 0 {
-		if locked, err = lockDecisions(ctx, q, append(slices.Clone(targets), same)); err != nil {
+	for {
+		// a repetition stands for the decision it repeats
+		var found, same int64
+		err := q.QueryRow(ctx, `SELECT id, COALESCE((SELECT o.id FROM knowledge o WHERE o.id=knowledge.duplicate_of), id) FROM knowledge
+			WHERE repo=$1 AND norm_key=$2 ORDER BY (`+knowledgeActive+`) DESC, id LIMIT 1`, n.repo, nk).Scan(&found, &same)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
+		if found == 0 && len(targets) == 0 {
+			break
+		}
+		if locked, err = lockDecisions(ctx, q, append(slices.Clone(targets), found, same)); err != nil {
+			return out, err
+		}
+		if f := locked[found]; found != 0 && (f == nil || f.Key != nk) {
+			continue // edited before the lock was granted: it says something else now
+		}
 		old = locked[same]
+		break
 	}
 	for _, id := range targets {
 		t := locked[id]
@@ -330,7 +341,7 @@ func (s *Service) Revise(ctx context.Context, r api.ReviseRequest) (api.ReviseRe
 	if edit != (strings.TrimSpace(r.Text) != "") {
 		return out, errf(http.StatusBadRequest, "text goes with action edit, and only with it")
 	}
-	text, reason := knowledgeText(r.Text), redact.String(oneLine(r.Reason, reasonRunes))
+	text, reason := knowledgeText(r.Text), oneLine(redact.String(r.Reason), reasonRunes)
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		out = api.ReviseResponse{}
 		if err := s.canon(ctx, tx, &r.Actor, false); err != nil {
@@ -391,7 +402,7 @@ func (s *Service) Revise(ctx context.Context, r api.ReviseRequest) (api.ReviseRe
 			}
 			done = "hidden"
 			d.Hidden = true
-			out.Note = "It is no longer listed anywhere; its history keeps it and a restore brings it back."
+			out.Note = "It is no longer shown to sessions, found by the search or used by team_ask; the feed and its history keep it, and a restore brings it back."
 		case api.ActionRestore:
 			if d.current() {
 				out.Note = "It is current already; nothing changed."
@@ -513,25 +524,56 @@ func (s *Service) History(ctx context.Context, id int64, repo string) (api.Histo
 // retiredMark stands for the text of a decision that no longer holds inside an older summary.
 const retiredMark = "[a decision that was replaced, edited or hidden since]"
 
+const retiredRunes = 25
+
 // withoutRetired takes the decisions of a person that no longer hold out of texts written while
 // they did (session cards, turn summaries, transcripts), for the automatic answer of team_ask.
+// Only whole, and only from retiredRunes on: a word or two may be there for another reason.
 func withoutRetired(ctx context.Context, q db, user string, texts []string) error {
 	rows, err := q.Query(ctx, `SELECT t FROM (
 		  SELECT text AS t, repo FROM knowledge WHERE user_key=$1 AND (superseded_by IS NOT NULL OR hidden_at IS NOT NULL)
 		  UNION SELECT h.old_text, k.repo FROM knowledge_history h JOIN knowledge k ON k.id=h.knowledge_id WHERE k.user_key=$1 AND h.action='edit') r
-		WHERE t<>'' AND strpos($2, t) > 0
+		WHERE char_length(t) >= $3 AND strpos($2, t) > 0
 		  AND NOT EXISTS (SELECT 1 FROM knowledge WHERE knowledge.repo=r.repo AND knowledge.text=r.t AND `+knowledgeActive+`)
-		ORDER BY length(t) DESC`, user, strings.Join(texts, "\n"))
+		ORDER BY length(t) DESC`, user, strings.Join(texts, "\n"), retiredRunes)
 	if err != nil {
 		return err
 	}
 	old, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	for _, t := range old {
 		for i := range texts {
-			texts[i] = strings.ReplaceAll(texts[i], t, retiredMark)
+			texts[i] = replaceWhole(texts[i], t, retiredMark)
 		}
 	}
 	return err
+}
+
+// replaceWhole replaces old in s where it does not begin or end inside a word.
+func replaceWhole(s, old, by string) string {
+	word := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	first, _ := utf8.DecodeRuneInString(old)
+	last, _ := utf8.DecodeLastRuneInString(old)
+	var b strings.Builder
+	from := 0 // of what is not written yet
+	for at := 0; old != ""; {
+		i := strings.Index(s[at:], old)
+		if i < 0 {
+			break
+		}
+		i += at
+		end := i + len(old)
+		before, _ := utf8.DecodeLastRuneInString(s[:i])
+		after, _ := utf8.DecodeRuneInString(s[end:])
+		if word(first) && word(before) || word(last) && word(after) {
+			_, n := utf8.DecodeRuneInString(s[i:])
+			at = i + n
+			continue
+		}
+		b.WriteString(s[from:i])
+		b.WriteString(by)
+		from, at = end, end
+	}
+	return b.String() + s[from:]
 }
 
 // markReplaced says in the snippets of replaced decisions what replaced them: the last one of the

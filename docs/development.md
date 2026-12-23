@@ -20,6 +20,8 @@ schema before filling it with synthetic data: point it only at a scratch databas
 
 `go run ./cmd/teamx-hints -db postgres://...` measures which decisions a prompt brings
 ([thresholds](configuration.md#thresholds-of-the-decisions-shown)); it drops its `-schema` too.
+`cmd/teamx-hints/dataset.json` is the set the defaults were chosen on; check a change of them on
+`cmd/teamx-hints/holdout.json` (`-data`), which must not be used for choosing.
 
 ## Layout
 

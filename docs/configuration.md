@@ -18,8 +18,8 @@
 | `--question-ttl`, `--max-hops`, `--thread-limit`, `--session-idle`, `--handoff-retention` | question expiry (24h), question chain cap (4), messages in one thread (10), idle session close (2h), handoffs kept (720h = 30 days) |
 | `--operator-ttl`, `--remind-after`, `--sleep-after`, `--fyi-ttl` | a question passed to the operator expires (168h = 7 days), the one reminder of an unanswered question (2h), a question leaves a sleeping session on its topic (15m), a message for information waits to be shown (720h = 30 days) |
 | `--announce-idle`, `--announce-skip` / `TEAMX_ANNOUNCE_SKIP` | whom announcements leave out: people not seen for this long (720h = 30 days), and comma-separated patterns of keys and e-mails, such as test identities (default: the reserved domains `example.com`, `example.org`, `example.net`, `*.example`, `*.test`, `*.invalid` and `localhost`) |
-| `--hints`, `--hint-wait` | [decisions shown with a prompt](usage.md#decisions): at most this many (3; 0 turns them off), and how long a prompt waits for the embeddings API (400ms) |
-| `--hint-distance`, `--hint-margin`, `--hint-share` / `TEAMX_HINT_DISTANCE`, `TEAMX_HINT_MARGIN`, `TEAMX_HINT_SHARE` | what counts as close ([thresholds](#thresholds-of-the-decisions-shown)): with embeddings the cosine distance (0.5) and the allowance from the closest decision (0.08), without them the share of common words (0.2) |
+| `--hints`, `--hint-wait` | [decisions shown with a prompt](usage.md#decisions): at most this many (3; 0 turns them off), and how long a prompt waits for the embeddings API (1s; 1.5s at most) |
+| `--hint-distance`, `--hint-margin`, `--hint-share` / `TEAMX_HINT_DISTANCE`, `TEAMX_HINT_MARGIN`, `TEAMX_HINT_SHARE` | what counts as close ([thresholds](#thresholds-of-the-decisions-shown)): with embeddings the cosine distance (0.6) and the allowance from the closest decision (0.05), without them the share of common words (0.2) |
 | `TEAMX_EMBED_API_KEY` | key of an OpenAI-compatible embeddings API; turns on semantic search for `serve` (environment only, no flag, so it stays out of the process list). Without it search is full-text only |
 | `TEAMX_EMBED_URL` / `--embed-url` | embeddings API base, `POST {url}/embeddings` (default `https://api.openai.com/v1` when a key is set; e.g. `https://openrouter.ai/api/v1`) |
 | `TEAMX_EMBED_MODEL` / `--embed-model` | embedding model (`text-embedding-3-small`); it must return 1536 numbers |
@@ -90,8 +90,9 @@ answer of `team_ask` also looks up that person's decisions and sessions by meani
 same 800 ms limit and with the same fallback.
 
 The decisions shown with a prompt and the similar ones of `team_remember` are found by meaning too. A
-prompt waits at most `--hint-wait` for its embedding; after a failure or a longer wait the server searches by words
-for a minute before it asks the API again. A decision that has no embedding yet is found by its words.
+prompt waits at most `--hint-wait` for its embedding, otherwise it is searched for by words; after three failures or
+longer waits in a row the server searches by words for a minute before it asks the API again. The whole search takes
+at most 2 s, since the hook gives up after 3 s. A decision that has no embedding yet is found by its words.
 
 ## Thresholds of the decisions shown
 
@@ -110,5 +111,9 @@ the share of right lines, how many unrelated prompts brought nothing, and the la
 prompt, `-data` takes your own set.
 
 By words (share 0.2) 8 of the 31 questions get their decision, 8 of the 9 lines shown are right and all 16 unrelated
-prompts bring nothing: words miss most paraphrases but add little noise. The defaults by meaning
-(0.5 and 0.08) are cautious values that have **not been tuned on a real model yet**.
+prompts bring nothing: words miss most paraphrases but add little noise.
+
+The defaults by meaning (0.6 and 0.05) were chosen on this made-up set for `text-embedding-3-small`: 20 of the 31
+questions get their decision, 80% of the lines shown are right, and 15 of the 16 unrelated prompts bring nothing. On a
+second made-up set that was not used for the choice (`-data cmd/teamx-hints/holdout.json`, 40 questions and 25 unrelated
+prompts) it is 18 of 40, 60% and 22 of 25. Another model needs its own measurement.

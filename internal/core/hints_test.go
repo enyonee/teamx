@@ -177,7 +177,7 @@ func TestHintsByMeaning(t *testing.T) {
 	}
 }
 
-// A slow or broken embedding API costs one prompt the bounded wait; the hints then go by words.
+// A slow or broken embedding API costs three prompts the bounded wait; the hints then go by words.
 func TestHintsSlowEmbeddings(t *testing.T) {
 	var calls atomic.Int32
 	stop := make(chan struct{})
@@ -201,7 +201,7 @@ func TestHintsSlowEmbeddings(t *testing.T) {
 			t.Fatalf("by words:\n%s", c)
 		}
 	}
-	if d := time.Since(t0); calls.Load() != 1 || d > 3*time.Second {
+	if d := time.Since(t0); calls.Load() != 3 || d > 3*time.Second {
 		t.Fatalf("%d calls, %s", calls.Load(), d)
 	}
 }

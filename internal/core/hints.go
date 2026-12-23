@@ -8,8 +8,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/enyonee/teamx/internal/api"
@@ -43,27 +44,33 @@ type HintConfig struct {
 	Distance, Margin float64
 	// Share is the floor of the search by words: the share of common words, 0 to 1
 	Share float64
-	// Wait bounds the embedding of a prompt; a slower API is left alone for hintPause
+	// Wait bounds the embedding of a prompt; an API that keeps failing or being slower is left alone
+	// for a while (embedPause)
 	Wait time.Duration
+	// Total bounds the whole search for one prompt, Wait included: the hook gives up after 3 s, and
+	// the event itself still has to be recorded. The last hintSearch of it is for the database
+	Total time.Duration
 }
 
 func (c HintConfig) withDefaults() HintConfig {
 	if c.Max == 0 {
 		c.Max = 3
 	}
-	// Distance and Margin are cautious values that were NOT tuned on a real embedding model yet:
-	// cmd/teamx-hints measures them. Share was chosen with it.
+	// chosen with cmd/teamx-hints on made-up data; Distance and Margin for text-embedding-3-small
 	if c.Distance <= 0 {
-		c.Distance = 0.5
+		c.Distance = 0.6
 	}
 	if c.Margin <= 0 {
-		c.Margin = 0.08
+		c.Margin = 0.05
 	}
 	if c.Share <= 0 {
 		c.Share = 0.2
 	}
 	if c.Wait <= 0 {
-		c.Wait = 400 * time.Millisecond
+		c.Wait = time.Second
+	}
+	if c.Total <= 0 {
+		c.Total = 2 * time.Second
 	}
 	return c
 }
@@ -71,6 +78,13 @@ func (c HintConfig) withDefaults() HintConfig {
 const (
 	hintMinRunes = 15 // "yes", "go on": nothing to search for
 	hintRunes    = 300
+	// hintTextRunes of a prompt are searched for, hintTopics cards and merge requests at most: a
+	// pasted log may name thousands
+	hintTextRunes = 2000
+	hintTopics    = 20
+	hintSearch    = 500 * time.Millisecond
+	// hintFailures of the embedding API in a row turn it off on the hook path for hintPause
+	hintFailures = 3
 	hintPause    = time.Minute
 	// hintSpare: more candidates than shown, for those the block turns out to show already
 	hintSpare = 6
@@ -92,37 +106,70 @@ type closeQuery struct {
 	n             int
 }
 
-// embedPause stops embedding on the hook path for a while after a failure.
-type embedPause struct{ until atomic.Int64 }
+// embedPause stops embedding on the hook path for hintPause after hintFailures failures in a row.
+type embedPause struct {
+	mu    sync.Mutex
+	fails int
+	until time.Time
+}
 
-// embedSoon embeds texts within wait. A failure or a slow API returns nil, and hintPause passes
-// before the next attempt: one prompt waits, not every one.
+func (p *embedPause) on() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Now().Before(p.until)
+}
+
+// done counts the outcome of a call and reports whether it started a pause. Calls that were under
+// way when the pause began do not count.
+func (p *embedPause) done(ok bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ok {
+		p.fails = 0
+		return false
+	}
+	if time.Now().Before(p.until) {
+		return false
+	}
+	if p.fails++; p.fails < hintFailures {
+		return false
+	}
+	p.fails, p.until = 0, time.Now().Add(hintPause)
+	return true
+}
+
+// embedSoon embeds texts within wait. A failure or a slow API returns nil; after several in a row
+// the API is not called for a while, so that not every prompt waits.
 func (s *Service) embedSoon(ctx context.Context, wait time.Duration, texts ...string) [][]float32 {
-	if !s.cfg.Embed.enabled() || time.Now().UnixNano() < s.pause.until.Load() || s.vectorSchema(ctx) == "" {
+	if !s.cfg.Embed.enabled() || s.pause.on() || s.vectorSchema(ctx) == "" {
 		return nil
 	}
 	ectx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	vecs, err := s.embed(ectx, texts)
 	if err != nil {
-		if ctx.Err() == nil { // not a client that went away
-			s.pause.until.Store(time.Now().Add(hintPause).UnixNano())
-			slog.Warn("teamx: prompt embedding failed or was slow: hints search by words for a while", "err", err, "wait", wait, "pause", hintPause)
+		if ctx.Err() == nil && s.pause.done(false) { // not a client that went away
+			slog.Warn("teamx: prompt embeddings keep failing or being slow: hints search by words for a while",
+				"err", err, "wait", wait, "failures", hintFailures, "pause", hintPause)
 		}
 		return nil
 	}
+	s.pause.done(true)
 	return vecs
 }
 
 // hints finds the decisions to show with a prompt event, closest first; nil when it is no message
-// of a person, too short, or nothing is close.
-func (s *Service) hints(ctx context.Context, ev *api.Event) []int64 {
+// of a person, too short, or nothing is close. It takes HintConfig.Total at most.
+func (s *Service) hints(client context.Context, ev *api.Event) []int64 {
 	text := strings.TrimSpace(redact.String(ev.Text))
 	if ev.Type != api.Prompt || s.cfg.Hints.Max < 0 || len([]rune(text)) < hintMinRunes ||
 		wake.Up(ev.Actor.Agent, text) || strings.HasPrefix(text, cronPrefix) {
 		return nil
 	}
-	q := closeQuery{text: text, repo: ev.Repo, session: clip(ev.SessionID, 128), n: s.cfg.Hints.Max + hintSpare}
+	deadline := time.Now().Add(s.cfg.Hints.Total)
+	ctx, cancel := context.WithDeadline(client, deadline)
+	defer cancel()
+	q := closeQuery{text: hintText(text), repo: ev.Repo, session: clip(ev.SessionID, 128), n: s.cfg.Hints.Max + hintSpare}
 	var goal, plan, task, kind string
 	var any bool
 	// no candidates: no call of the embedding API
@@ -140,10 +187,12 @@ func (s *Service) hints(ctx context.Context, ev *api.Event) []int64 {
 	if q.card != "" {
 		texts = append(texts, embedText(q.card))
 	}
-	q.vecs = s.embedSoon(ctx, s.cfg.Hints.Wait, texts...)
+	if wait := min(s.cfg.Hints.Wait, time.Until(deadline)-hintSearch); wait > 0 {
+		q.vecs = s.embedSoon(ctx, wait, texts...)
+	}
 	ds, err := s.closest(ctx, q)
 	if err != nil {
-		if ctx.Err() == nil {
+		if client.Err() == nil {
 			slog.Warn("teamx: hints failed", "err", err)
 		}
 		return nil
@@ -153,6 +202,39 @@ func (s *Service) hints(ctx context.Context, ev *api.Event) []int64 {
 		ids[i] = d.ID
 	}
 	return ids
+}
+
+// hintText is the part of a prompt that is searched for: its beginning, without a word cut in two
+// (half a card number is another card).
+func hintText(text string) string {
+	r := []rune(text)
+	if len(r) <= hintTextRunes {
+		return text
+	}
+	inWord := func(c rune) bool {
+		return unicode.IsLetter(c) || unicode.IsDigit(c) || strings.ContainsRune("-_!#/", c)
+	}
+	head := string(r[:hintTextRunes])
+	if inWord(r[hintTextRunes]) {
+		if cut := strings.TrimRightFunc(head, inWord); cut != "" {
+			head = cut
+		}
+	}
+	return head
+}
+
+// hintNamed lists the different cards and merge requests a text names, hintTopics at most.
+func hintNamed(text, repo string) []string {
+	var out []string
+	for _, t := range textTopics(text, repo) {
+		if len(out) == hintTopics {
+			break
+		}
+		if !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // similar lists the current decisions of a repository close to text, leaving out one.
@@ -168,7 +250,7 @@ func (s *Service) similar(ctx context.Context, text, repo string, except int64) 
 // closest returns the current decisions close to q: those that name a card or merge request of
 // the text first, then the closest.
 func (s *Service) closest(ctx context.Context, q closeQuery) ([]*decision, error) {
-	named := textTopics(q.text, q.repo)
+	named := hintNamed(q.text, q.repo)
 	words, card := hintWords(q.text), hintWords(q.card)
 	like := []string{}
 	for _, t := range named {

@@ -1,0 +1,483 @@
+{
+ "decisions": [
+  {
+   "key": "unlock-ble",
+   "text": "Замок велосипеда открываем по Bluetooth из телефона, а через сотовую связь только если Bluetooth не сработал за 8 секунд."
+  },
+  {
+   "key": "deposit-hold",
+   "text": "Залог не списываем: делаем холд 3000 рублей на карте и снимаем его сразу после завершения поездки."
+  },
+  {
+   "key": "price-minute",
+   "text": "Тариф поминутный, первые 2 минуты бесплатно, чтобы человек успел проверить велосипед и отказаться."
+  },
+  {
+   "key": "pause-limit",
+   "text": "Пауза в поездке не дольше 30 минут, потом поездка идёт по обычной цене."
+  },
+  {
+   "key": "parking-zones",
+   "text": "Завершить поездку можно только внутри разрешённой парковочной зоны; снаружи приложение не даёт закрыть аренду."
+  },
+  {
+   "key": "gps-jitter",
+   "text": "К границе зоны парковки прибавляем допуск 15 метров из-за неточности GPS во дворах."
+  },
+  {
+   "key": "photo-end",
+   "text": "После поездки обязательно фото припаркованного велосипеда, без снимка аренда не закрывается."
+  },
+  {
+   "key": "battery-threshold",
+   "text": "Электровелосипеды с зарядом ниже 20% прячем с карты."
+  },
+  {
+   "key": "rebalance-night",
+   "text": "Велосипеды между станциями перевозим ночью, с 1 до 5 утра, одним фургоном на район."
+  },
+  {
+   "key": "repair-queue",
+   "text": "Жалоба на тормоза сразу снимает велосипед с аренды; остальные поломки идут в обычную очередь мастера."
+  },
+  {
+   "key": "age-limit",
+   "text": "Аренда с 18 лет, возраст проверяем по фото паспорта при первой регистрации."
+  },
+  {
+   "key": "passport-retention",
+   "text": "Фото документов храним 30 дней после проверки и удаляем, остаётся только отметка «проверен»."
+  },
+  {
+   "key": "debt-block",
+   "text": "Если списание не прошло, новые поездки блокируются до погашения долга; повторяем списание раз в сутки три дня."
+  },
+  {
+   "key": "refund-short",
+   "text": "Поездки короче минуты с ошибкой замка возвращаем автоматически, без обращения в поддержку."
+  },
+  {
+   "key": "booking-hold",
+   "text": "Бронь велосипеда бесплатна 10 минут, не больше трёх броней в час."
+  },
+  {
+   "key": "winter-season",
+   "text": "С 15 ноября по 1 апреля городской прокат закрыт, работают только крытые пункты."
+  },
+  {
+   "key": "tourist-pass",
+   "text": "Суточный абонемент даёт неограниченное число поездок до 45 минут каждая."
+  },
+  {
+   "key": "group-ride",
+   "text": "С одного аккаунта можно взять до четырёх велосипедов; за всех отвечает владелец аккаунта."
+  },
+  {
+   "key": "damage-fee",
+   "text": "Штраф за повреждения назначает только человек после просмотра фото, автоматических штрафов нет."
+  },
+  {
+   "key": "push-quiet",
+   "text": "Маркетинговые уведомления не шлём с 21:00 до 10:00 по местному времени."
+  },
+  {
+   "key": "map-provider",
+   "text": "Карту берём на OpenStreetMap со своими тайлами, платные картографические API не подключаем."
+  },
+  {
+   "key": "telemetry-rate",
+   "text": "Трекер шлёт координаты раз в 15 секунд в поездке и раз в 10 минут на стоянке."
+  },
+  {
+   "key": "offline-finish",
+   "text": "Если у телефона нет сети в конце поездки, замок сам фиксирует время закрытия и по нему считаем цену."
+  },
+  {
+   "key": "lang-default",
+   "text": "Язык приложения берём из настроек телефона; если его нет в списке, показываем английский."
+  },
+  {
+   "key": "support-chat",
+   "text": "Поддержка только в чате внутри приложения, телефонной линии не заводим, кроме экстренного номера при аварии."
+  },
+  {
+   "key": "station-overflow",
+   "text": "Если на станции нет свободных стоек, разрешаем пристегнуть велосипед рядом и не берём за это доплату."
+  },
+  {
+   "key": "promo-stack",
+   "text": "Promo codes do not stack: only one applies, whichever is best for the customer."
+  },
+  {
+   "key": "corp-billing",
+   "text": "Компаниям выставляем один счёт в конце месяца, поездки сотрудников с личных карт не списываем."
+  },
+  {
+   "key": "helmet-policy",
+   "text": "We do not rent out helmets for hygiene reasons; the app only reminds riders to bring their own."
+  },
+  {
+   "key": "idempotent-unlock",
+   "text": "Every unlock request carries an idempotency key, so a retried tap never starts a second rental."
+  },
+  {
+   "key": "ledger-append",
+   "text": "Payment records are append-only: a correction is a new compensating entry, never an UPDATE."
+  },
+  {
+   "key": "firmware-rollout",
+   "text": "Lock firmware goes to 5% of the fleet first and waits 48 hours before the rest."
+  },
+  {
+   "key": "feature-flags",
+   "text": "New rider-facing features ship behind a flag enabled for one city before all others."
+  },
+  {
+   "key": "api-versioning",
+   "text": "The mobile API keeps the previous version alive for 90 days after a breaking change."
+  },
+  {
+   "key": "oncall-weekly",
+   "text": "On-call rotates weekly, handover on Tuesday, never on Friday."
+  },
+  {
+   "key": "log-pii",
+   "text": "Phone numbers and exact coordinates are masked in application logs."
+  },
+  {
+   "key": "db-migrations",
+   "text": "Schema migrations must be backward compatible; dropping a column waits one full release."
+  },
+  {
+   "key": "rate-limit-sms",
+   "text": "At most three login SMS codes per number per hour."
+  },
+  {
+   "key": "events-queue",
+   "text": "Tracker telemetry goes through a message queue; the API never writes it to the main database directly."
+  },
+  {
+   "key": "weekend-freeze",
+   "text": "No production releases on Friday afternoon or weekends, except fixes for unlock or payment outages."
+  }
+ ],
+ "questions": [
+  {
+   "text": "сделай чтобы замок сначала по блютузу пробовал а потом уже через сеть",
+   "want": [
+    "unlock-ble"
+   ]
+  },
+  {
+   "text": "how much do we block on the card when someone starts a ride?",
+   "want": [
+    "deposit-hold"
+   ]
+  },
+  {
+   "text": "челу насчитали деньги хотя он через минуту передумал, так и должно быть?",
+   "want": [
+    "price-minute"
+   ]
+  },
+  {
+   "text": "add a timer for paused rides, what's the max",
+   "want": [
+    "pause-limit"
+   ]
+  },
+  {
+   "text": "юзер пишет что не может закрыть аренду у подъезда, почини или объясни почему",
+   "want": [
+    "parking-zones"
+   ]
+  },
+  {
+   "text": "people get rejected standing right at the edge of the zone, gps is flaky. что там с запасом",
+   "want": [
+    "gps-jitter"
+   ]
+  },
+  {
+   "text": "можно выкинуть шаг с фоткой в конце? бесит",
+   "want": [
+    "photo-end"
+   ]
+  },
+  {
+   "text": "при каком заряде электрички пропадают с карты",
+   "want": [
+    "battery-threshold"
+   ]
+  },
+  {
+   "text": "напиши крон для развозки по станциям, в какое окно ставить",
+   "want": [
+    "rebalance-night"
+   ]
+  },
+  {
+   "text": "a rider says brakes are dead, what should the backend do with that bike",
+   "want": [
+    "repair-queue"
+   ]
+  },
+  {
+   "text": "школьник 16 лет хочет зарегаться, пропускаем?",
+   "want": [
+    "age-limit"
+   ]
+  },
+  {
+   "text": "сколько держим сканы паспортов? надо дописать джобу удаления",
+   "want": [
+    "passport-retention"
+   ]
+  },
+  {
+   "text": "card got declined after the trip - что дальше с аккаунтом",
+   "want": [
+    "debt-block"
+   ]
+  },
+  {
+   "text": "замок не открылся а 40 рублей списали, надо руками возвращать?",
+   "want": [
+    "refund-short"
+   ]
+  },
+  {
+   "text": "сколко минут держится бронь",
+   "want": [
+    "booking-hold"
+   ]
+  },
+  {
+   "text": "should the app show street bikes in january?",
+   "want": [
+    "winter-season"
+   ]
+  },
+  {
+   "text": "турист купил дневной, катался час подряд, за что доплата",
+   "want": [
+    "tourist-pass"
+   ]
+  },
+  {
+   "text": "we want a family to rent 3 bikes from one phone, is that ok",
+   "want": [
+    "group-ride"
+   ]
+  },
+  {
+   "text": "сделай автоштраф если на фото сломано крыло",
+   "want": [
+    "damage-fee"
+   ]
+  },
+  {
+   "text": "запланируй пуш про скидку на 23:00",
+   "want": [
+    "push-quiet"
+   ]
+  },
+  {
+   "text": "подключи гугл мапс в приложение",
+   "want": [
+    "map-provider"
+   ]
+  },
+  {
+   "text": "как часто трекер должен присылать гео? батарейка садится быстро",
+   "want": [
+    "telemetry-rate"
+   ]
+  },
+  {
+   "text": "в тоннеле пропала сеть и поездка тикала еще 20 минут, как считать",
+   "want": [
+    "offline-finish"
+   ]
+  },
+  {
+   "text": "what locale do we fall back to for a korean phone",
+   "want": [
+    "lang-default"
+   ]
+  },
+  {
+   "text": "клиенты просят горячую линию, добавь номер на главный экран",
+   "want": [
+    "support-chat"
+   ]
+  },
+  {
+   "text": "стойки все заняты, куда человеку ставить велик и будет ли доплата",
+   "want": [
+    "station-overflow"
+   ]
+  },
+  {
+   "text": "можно ли применить два купона сразу?",
+   "want": [
+    "promo-stack"
+   ]
+  },
+  {
+   "text": "выстави счет фирме за поездки ее сотрудников, как у нас принято",
+   "want": [
+    "corp-billing"
+   ]
+  },
+  {
+   "text": "а почему в приложении нет аренды шлемов, добавить?",
+   "want": [
+    "helmet-policy"
+   ]
+  },
+  {
+   "text": "двойное нажатие на открыть создало две аренды, это как вообще",
+   "want": [
+    "idempotent-unlock"
+   ]
+  },
+  {
+   "text": "надо поправить неверную сумму в таблице платежей, напиши sql",
+   "want": [
+    "ledger-append"
+   ]
+  },
+  {
+   "text": "катим новую прошивку замков на весь парк сегодня",
+   "want": [
+    "firmware-rollout"
+   ]
+  },
+  {
+   "text": "включи новый экран оплаты сразу всем городам",
+   "want": [
+    "feature-flags"
+   ]
+  },
+  {
+   "text": "можно уже выпилить старый эндпоинт v1? прошло два месяца",
+   "want": [
+    "api-versioning"
+   ]
+  },
+  {
+   "text": "кто дежурит и когда передаем смену",
+   "want": [
+    "oncall-weekly"
+   ]
+  },
+  {
+   "text": "я добавил в лог телефон и координаты чтоб дебажить, норм?",
+   "want": [
+    "log-pii"
+   ]
+  },
+  {
+   "text": "удали колонку old_status из таблицы поездок в этой же миграции",
+   "want": [
+    "db-migrations"
+   ]
+  },
+  {
+   "text": "юзер жмет прислать код по 10 раз, ограничь",
+   "want": [
+    "rate-limit-sms"
+   ]
+  },
+  {
+   "text": "пусть ручка трекера пишет точки прямо в постгрес, так проще",
+   "want": [
+    "events-queue"
+   ]
+  },
+  {
+   "text": "выкатываем релиз в пятницу вечером, собери чеклист",
+   "want": [
+    "weekend-freeze"
+   ]
+  }
+ ],
+ "unrelated": [
+  {
+   "text": "переименуй переменную tmp в нормальное имя"
+  },
+  {
+   "text": "why is my docker build so slow"
+  },
+  {
+   "text": "напиши юнит тест на функцию склонения числительных"
+  },
+  {
+   "text": "что значит ошибка segmentation fault"
+  },
+  {
+   "text": "rebase my branch on main and fix conflicts"
+  },
+  {
+   "text": "сделай README покороче"
+  },
+  {
+   "text": "how do I center a div"
+  },
+  {
+   "text": "посчитай сколько будет 17% от 4800"
+  },
+  {
+   "text": "поставь линтер в прекоммит"
+  },
+  {
+   "text": "convert this csv to json"
+  },
+  {
+   "text": "объясни разницу между mutex и семафором"
+  },
+  {
+   "text": "закоммить и запушь"
+  },
+  {
+   "text": "what's a good name for this git branch"
+  },
+  {
+   "text": "отсортируй импорты во всем проекте"
+  },
+  {
+   "text": "переведи это письмо на английский"
+  },
+  {
+   "text": "можно ли брать велосипед с детским креслом?"
+  },
+  {
+   "text": "do we let riders tip the mechanic?"
+  },
+  {
+   "text": "какой у нас срок гарантии от производителя рам"
+  },
+  {
+   "text": "add dark theme to the rider app"
+  },
+  {
+   "text": "сколько платим курьеру фургона за ночную смену"
+  },
+  {
+   "text": "как экспортировать историю поездок пользователя в pdf"
+  },
+  {
+   "text": "should we accept cryptocurrency for rides"
+  },
+  {
+   "text": "нужна ли регистрация через соцсети?"
+  },
+  {
+   "text": "какой цвет будут новые рамы в следующем сезоне"
+  },
+  {
+   "text": "is there a loyalty program with points for frequent riders"
+  }
+ ]
+}

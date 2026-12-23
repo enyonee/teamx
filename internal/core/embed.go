@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/redact"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -213,8 +214,8 @@ func vecText(v []float32) string {
 	return b.String()
 }
 
-// embedText bounds what is sent for one row.
-func embedText(s string) string { return clip(s, 2000) }
+// embedText is what is sent to the API for one text: without secrets, bounded.
+func embedText(s string) string { return clip(redact.String(s), 2000) }
 
 // EmbedPending embeds decisions and session summaries that have no current embedding, at most
 // PerSweep texts, and drops auto-recorded decisions that repeat an earlier one by meaning.

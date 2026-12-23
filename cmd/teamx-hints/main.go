@@ -135,7 +135,7 @@ func main() {
 	}
 	// the first pass asks the API, one prompt at a time as in production; the rest reads the cache
 	px.times = nil
-	slow := core.HintConfig{Wait: 20 * time.Second}
+	slow := core.HintConfig{Wait: 20 * time.Second, Total: 30 * time.Second}
 	head("by meaning")
 	e.run(ctx, "(filling the cache)", core.Config{Embed: c, Hints: slow}, false)
 	lat := slices.Clone(px.times)

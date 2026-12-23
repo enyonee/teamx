@@ -73,7 +73,7 @@ func cleanPaths(in []string) []string {
 		if p == "" || p == "." {
 			continue
 		}
-		p = redact.String(clip(p, touchPathRunes))
+		p = clip(redact.String(p), touchPathRunes)
 		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}

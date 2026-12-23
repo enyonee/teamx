@@ -7,8 +7,8 @@ What changed in each release. Archives and checksums are on the
 
 - A message you type brings up to 3 decisions of the repository on the same topic into the agent's context,
   each once per session; the ones that name the card of the message come first. When nothing is close, nothing
-  is added. It works by words without embeddings and by meaning with them; a slow embeddings API delays one
-  prompt by at most 0.4 s and is then left alone for a minute.
+  is added. It works by words without embeddings and by meaning with them; an embeddings API that
+  is slow delays a prompt by at most 1 s (`--hint-wait`) and is left alone for a minute after three failures in a row.
 - The session-start digest lists 3 decisions instead of 6, those of the session's card first, with their ids.
 - `team_remember` / `teamx remember` returns similar current decisions and takes `supersedes`: the decisions
   replaced leave the digest, the prompts and `team_ask`, and come last in the search, marked with what
@@ -16,6 +16,8 @@ What changed in each release. Archives and checksums are on the
 - `team_revise` / `teamx decision edit|hide|restore` changes a decision, `team_history` / `teamx decision
   history` shows who changed what and why. Nothing is deleted: a withdrawn agreement is hidden now, too.
 - Recording the text of a replaced or hidden decision again says so instead of reporting a duplicate.
+- The news of a prompt no longer lists the record of a decision that was replaced, hidden or edited since.
+- The server removes secrets from a text before it cuts it, and from search queries, also for clients that do not.
 - `teamx search` prints the ids of decisions.
 - With embeddings on, the server now also sends prompts and the session's goal, plan and branch to the
   embeddings API.

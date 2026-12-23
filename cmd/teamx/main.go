@@ -205,10 +205,10 @@ func serve(args []string) error {
 	embedEvery := fs.Duration("embed-interval", 15*time.Second, "how often new decisions and session summaries are embedded")
 	hints := core.HintConfig{}
 	fs.IntVar(&hints.Max, "hints", 3, "most decisions shown with a prompt they are about (0: none)")
-	fs.Float64Var(&hints.Distance, "hint-distance", envFloat("TEAMX_HINT_DISTANCE"), "decisions at this cosine distance or farther are not close (0: default 0.5)")
-	fs.Float64Var(&hints.Margin, "hint-margin", envFloat("TEAMX_HINT_MARGIN"), "allowed distance from the closest decision (0: default 0.08)")
+	fs.Float64Var(&hints.Distance, "hint-distance", envFloat("TEAMX_HINT_DISTANCE"), "decisions at this cosine distance or farther are not close (0: default 0.6)")
+	fs.Float64Var(&hints.Margin, "hint-margin", envFloat("TEAMX_HINT_MARGIN"), "allowed distance from the closest decision (0: default 0.05)")
 	fs.Float64Var(&hints.Share, "hint-share", envFloat("TEAMX_HINT_SHARE"), "without embeddings: least share of common words, 0 to 1 (0: default 0.2)")
-	fs.DurationVar(&hints.Wait, "hint-wait", 400*time.Millisecond, "a prompt waits this long for the embeddings API")
+	fs.DurationVar(&hints.Wait, "hint-wait", time.Second, "a prompt waits this long for the embeddings API (1.5s at most)")
 	_ = fs.Parse(args)
 	if hints.Max == 0 {
 		hints.Max = -1

@@ -440,7 +440,7 @@ func (s *Service) ownSession(ctx context.Context, q db, ev *api.Event, create bo
 		  THEN sessions.heartbeat_at ELSE now() END, client_version = excluded.client_version WHERE sessions.user_key=excluded.user_key
 		RETURNING `+sessionCols+`, xmax=0`,
 		sid, ev.Actor.Key(), ev.Actor.Display(), ev.Actor.Agent, ev.Actor.Host,
-		clip(ev.Repo, 200), clip(ev.Task, 200), redact.String(clip(ev.Cwd, 500)), ev.Type == api.Touch, ev.Actor.RawKey(), clientVersion(ctx)).Scan(
+		clip(ev.Repo, 200), clip(ev.Task, 200), clip(redact.String(ev.Cwd), 500), ev.Type == api.Touch, ev.Actor.RawKey(), clientVersion(ctx)).Scan(
 		append(x.dest(), &inserted)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// the row exists and the upsert's WHERE rejected it: another user's session
@@ -488,8 +488,8 @@ func decisionKey(text string) string {
 	return decisionTailRx.ReplaceAllString(decisionLabelRx.ReplaceAllString(k, ""), "")
 }
 
-// knowledgeText is the stored form of a decision text.
-func knowledgeText(text string) string { return redact.String(clip(text, 800)) }
+// knowledgeText is the stored form of a decision text. Secrets go first: one cut in two is not recognised.
+func knowledgeText(text string) string { return clip(redact.String(text), 800) }
 
 // ---------------------------------------------------------------- events
 
@@ -1327,6 +1327,13 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 	return out, notice, nil
 }
 
+// staleNews: the event is the record of a decision that does not hold any more, or reads otherwise
+// since. The events of the changes themselves are news as any other; one the reader made is not
+// in the reader's news, so the old text would stand there alone.
+const staleNews = `(events.kind='knowledge' AND EXISTS (SELECT 1 FROM knowledge k WHERE k.id=(events.meta->>'knowledge_id')::bigint
+	AND (events.text LIKE '['||k.kind||']%' OR events.text LIKE '['||k.kind||', replaces #%')
+	AND (NOT (` + knowledgeActive + `) OR EXISTS (SELECT 1 FROM knowledge_history c WHERE c.knowledge_id=k.id AND c.action='edit' AND c.ts>events.ts))))`
+
 // updates is the incremental context for a prompt: only what is new since the session's
 // cursor; empty when there is nothing.
 //
@@ -1356,6 +1363,7 @@ func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session, typed bool
 		n AS NOT MATERIALIZED (SELECT id, tx, user_name, kind, text, meta FROM events
 		  WHERE repo=$2 AND (tx, id) > ($3::text::xid8, $4::bigint) AND tx <> ALL($5::text[]::xid8[])
 		    AND user_key<>$6 AND kind IN ('turn','subagent','knowledge','session_start','session_end')
+		    AND NOT `+staleNews+`
 		    AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=events.session_id AND (s.kind='cron'
 		      OR (events.kind IN ('session_start','session_end') AND s.turns=0 AND NOT s.edits)))),
 		shown AS MATERIALIZED (SELECT * FROM n ORDER BY tx DESC, id DESC LIMIT $7),

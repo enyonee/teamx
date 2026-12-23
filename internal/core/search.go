@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/redact"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -55,6 +56,7 @@ func tsquery(terms []string, op string) string {
 // the nearest items by meaning are fused in by reciprocal rank fusion. Replaced decisions come
 // after everything else, with what replaced them; hidden ones are left out.
 func (s *Service) Search(ctx context.Context, query, repo string, limit int) (api.SearchResponse, error) {
+	query = redact.String(query) // clients do it too; the query goes to the embedding API
 	out := api.SearchResponse{Query: strings.TrimSpace(query), Hits: []api.SearchHit{}}
 	terms := searchTerms(query)
 	if len(terms) == 0 {
