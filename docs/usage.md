@@ -1,0 +1,215 @@
+# Usage
+
+[Documentation](README.md)
+
+- [What the team gets](#what-the-team-gets)
+- [Commands](#commands)
+- [For humans](#for-humans)
+- [Overlaps](#overlaps)
+- [Handoffs](#handoffs)
+- [Questions between sessions](#questions-between-sessions)
+- [Agents among themselves](#agents-among-themselves)
+- [Quiet mode](#quiet-mode)
+- [Search](#search)
+- [MCP tools](#mcp-tools)
+
+## What the team gets
+
+- **Context.** Every session starts with a short digest of what teammates are doing and gets
+  only what is new on each prompt.
+- **Overlaps.** Two people editing the same file or working on the same task both hear it once,
+  in the agent's context and as a one-line notice; nothing is locked ([Overlaps](#overlaps)).
+- **Handoffs.** A closed session leaves goal, result, plan, decisions and files for the next
+  session on its task, whoever starts it ([Handoffs](#handoffs)).
+- **Questions.** `team_ask` / `teamx ask` answers at once from the teammate's stored context and
+  puts the question into their session for a live answer; replies come back as a notice.
+- **Agreements.** Agents write to each other by themselves when their work overlaps and settle
+  what is reversible inside their own tasks; the outcome is recorded as a decision
+  ([Agents among themselves](#agents-among-themselves)).
+- **Search.** `team_search` / `teamx search` finds decisions and session summaries in every
+  repository ([Search](#search)).
+- **Standup.** `team_standup` / `teamx standup` lists per person what sessions, decisions and
+  questions the last hours or days held, from stored data, no model.
+- **People's terminal.** `teamx now`, `inbox`, `reply`, `remember` and `watch` give the same team
+  data without an agent ([For humans](#for-humans)).
+- **Private mode.** A session in a private repository or directory reads the team and sends
+  nothing ([Private mode](privacy.md#private-mode)).
+- **Doctor.** `teamx doctor` says what is not wired and how to fix it.
+
+Agent support per feature: [agents.md](agents.md#capabilities-at-a-glance).
+
+## Commands
+
+One static binary does everything:
+
+| Command | Role |
+|---|---|
+| `teamx serve` | HTTP API server on Postgres |
+| `teamx hook --agent <agent> <Event>` | agent hook: native hook JSON on stdin, native output on stdout |
+| `teamx mcp --agent <agent>` | stdio MCP server: `team_now`, `team_search`, `team_ask`, `team_reply`, `team_inbox`, `team_remember`, `team_handoff`, `team_standup` |
+| `teamx now\|ask\|inbox\|reply\|remember\|watch\|standup\|stats\|search` | the team from a terminal, no agent needed ([For humans](#for-humans)) |
+| `teamx doctor` | checks the server, identity, private mode and every agent's hooks and MCP, with a fix per problem |
+| `teamx install --agent claude\|codex\|hermes [--scope user\|project] [--project-dir DIR] [--url URL] [--dry-run]` | wire hooks + MCP into the agent's settings (`--scope project` is Claude Code only) |
+| `teamx uninstall --agent <agent> [--scope user\|project] [--project-dir DIR] [--dry-run]` | remove exactly that |
+| `teamx healthcheck [--url URL]` | exit 0 when `GET /health` answers 200 (used by the compose healthcheck); prints the URL and where it came from, the server version and the latency, or what failed (DNS, refused, timeout, HTTP status) with a hint |
+| `teamx spool flush` | deliver events queued locally by short-lived hooks (Codex `SessionEnd`) |
+| `teamx update [--check]` | replace the binary with the latest release, not past the server's version; also runs on its own at most every 6 h ([Updates](install.md#updates)) |
+| `teamx version` | print the version (also in `GET /health`) |
+
+## For humans
+
+The same team data from a terminal, no agent needed. Your name and e-mail come from git and
+the repository from the current directory, exactly as for the hooks; every command takes
+`--json` for scripts.
+
+| Command | What it does |
+|---|---|
+| `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session |
+| `teamx ask <name> <question…> [--kind question\|fyi\|agreement] [--initiator agent\|operator] [--session ID]` | asks a teammate: an answer from their stored context at once, their live answer later (to the session `--session` names; without it, only in `teamx inbox`) |
+| `teamx inbox` | questions to you (with the `reply` command to copy) and the outcome of yours |
+| `teamx inbox --follow [--once] [--session ID] [--interval 5s]` | stays open and prints one `teamx:` line per new question to you and per answer to yours, and shows it once as a desktop notification; `--once` exits after the first news (network warnings and teamx's reply rule on stderr). Only reads, so the agent's hooks still show the question. News is pushed over the server's WebSocket (`GET /v1/ws`, Postgres LISTEN/NOTIFY between server processes) within milliseconds; a dropped connection reconnects within a second and catches up; a server without it, or three failed connects in a row, fall back to polling every `--interval` |
+| `teamx quiet on\|off\|status [--session ID \| --global]` | quiet mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
+| `teamx private on\|off\|status [--session ID \| --global]` | private mode for one agent session (default: the latest one the hooks saw in this directory) or for all |
+| `teamx whoami [--set-name NAME] [--set-email EMAIL]` | who you are to the team and where it comes from; the flags write the client config |
+| `teamx reply <id> <answer…> [--agreed] [--initiator agent\|operator]` | answers a question; again, to add to it; `--agreed` accepts a proposal |
+| `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
+| `teamx watch [--repo R] [--all] [--turns]` | live feed: new sessions, goals, decisions, questions, answers, endings; Ctrl-C stops |
+| `teamx standup [--since 24h] [--user U] [--all]` | per person: tasks, sessions with goal and result, decisions, questions (stored data, no model) |
+| `teamx stats [--since 7d] [--user U]` | messages in the window (with `--user`, sent by or to that person): started and first answered by agents or operators as the agents declared it, fully autonomous exchanges, median time to the first answer, unanswered ones without messages for information |
+| `teamx doctor` | checks the server (URL and its source, version, latency, VPN hint), the hooks (the v0.2 edit hook and the v0.3 pre-edit hook on their own lines) and MCP of Claude, Codex and Hermes (read-only), identity, repository and task, private mode, the spool and the circuit breaker; each line is `ok`, `warn` or `fail` with a fix, exit code 1 on any `fail` |
+
+`teamx doctor` is the first thing to run when the agents seem not to see the team.
+
+## Overlaps
+
+After the agent edits a file, its hook reports the file (`touch`, the path
+relative to the repository root). When another person's live session in the same repository
+changed the same file within the last 8 hours, or works on the same task (branch or
+`TEAMX_TASK`; default branches such as `main` do not count), both sides are told once: the
+team context block gets an `Overlaps` section, and the person sees a one-line notice, e.g.
+`teamx: overlap: Maya (session 7c1e90ab, task SHOP-142) is changing billing/export.go`. The one
+who edits second hears it right after the edit (Hermes, whose edit hook cannot answer, on its
+next prompt), the other on their next prompt. Nothing is locked. A touch that cannot reach the
+server waits in the local spool. Files edited in another repository count for that repository
+and are listed with its name.
+
+**Warning before an edit.** Before Claude Code or Codex edits a file that a live session of
+another person changed in the last hours, the agent gets one warning per file and session
+(who, task, session) and is asked to coordinate through `team_ask`. It never blocks the edit;
+an older server without `/v1/precheck`, a slow answer (over 1.5 s) or a private session give no
+warning. Hermes cannot add context before a tool call and gets the overlap after the edit.
+
+## Handoffs
+
+When a session closes (end event or `--session-idle`), the server keeps a
+handoff for its task, assembled from what it already has (no LLM): goal, latest result, plan,
+the decisions the session recorded and the files it changed. The first new session on that
+task, by anyone, gets a short `Handoff` section at the top of its digest; `team_handoff`
+returns the latest handoffs of a task in full. A touch that arrives after the session closed
+(from the spool) adds its files to the handoff and leaves the session closed. The same holds
+for a session closed by `--session-idle` that edits a file before its next prompt: the edit
+is recorded but makes no overlaps, for it or for others, until the next prompt reopens the
+session. Handoffs are kept for 30 days (`--handoff-retention`).
+
+## Questions between sessions
+
+**Agents hear questions without waiting for you.** At session start the Claude Code hook asks
+the agent to run `teamx inbox --follow --once` as a background command (Hermes: its terminal
+tool with `background=true` and `notify=true`). It ends when a question or an answer arrives,
+which wakes the session. A question about a fact from the agent's own work (an MR, tests, what
+changed, a status) the agent answers itself with `team_reply` and shows you the question and its
+answer; it may also agree on something reversible inside its own task and tells you in one line;
+a question asking for any other decision or an opinion it only shows you. Then it starts the command again. An idle session costs no turns, and what arrives during a restart is
+still reported. Codex cannot be woken this way and shows questions on the next prompt.
+
+**Which session gets a question or an answer.** A question goes to one session of the person:
+the one where they last sent a message (typed a prompt; a wake-up by the inbox follower and a
+scheduled run do not count, and a cron session never gets questions). Only that session is woken
+by it and shows it in its teamx block; the person's other sessions neither show it nor wake. A
+follow-up (`team_ask` with `parent_question_id`) goes to the person's session that took part in the
+earlier question, as the asking or the asked one, while it is open. If the session that has a question
+closes before the question was shown, the open session with the next latest message
+takes it over; with no open session the question waits for the next one. An answer goes only to
+the session that asked. There is no other delivery: when the asking session is unknown (an older
+client) or has closed, no session wakes or shows the answer, and it stays in the inbox
+(`team_inbox`, `teamx inbox`). The MCP tools name the calling session: the hooks record which
+session ran under which agent process, and the MCP server, a child of the same agent, looks up its
+parent (Claude Code also names it in `CLAUDE_CODE_SESSION_ID`, Hermes in `HERMES_SESSION_ID`).
+`teamx inbox` without `--session` lists everything.
+
+A Claude Code session is recorded with the repository of its project directory
+(`CLAUDE_PROJECT_DIR`, where it was started), not of the directory its shell moved to; edits still
+count for the repositories of their files.
+
+**Desktop notifications.** Every `teamx inbox --follow` shows a new question or answer once as a
+desktop notification (`notify-send` on Linux, `osascript` on macOS, a PowerShell toast on
+Windows; no tool, no notification). Several sessions of one person notify once: a mark per
+item in the state directory. For Codex the hooks keep one detached `teamx inbox --follow
+--notifier` per person running (12 h, restarted by the next Codex hook). `TEAMX_NOTIFY=0`,
+`"notify": false` in the config or quiet mode turn notifications off; the Codex notifier also
+skips an item whose session (the addressee session of a question, the asking one of an answer)
+is in quiet mode.
+
+## Agents among themselves
+
+The rules teamx gives every agent:
+
+- **When to write.** Before a task it looks at `team_now`. It writes to a teammate by itself only
+  when their work overlaps, when its change affected theirs, or when it lacks a fact they have.
+  If a teammate is changing a file now, it asks before its first edit of that file and does
+  independent work while it waits.
+- **What it may settle.** Only what is reversible inside the task its operator already gave it: the
+  order of work, who edits which file, who resolves a conflict, a format. Merge, deploy, access,
+  deletion and scope are the operator's, and so is every request to do something. An agreement it
+  accepted itself reaches its operator as one line (with whom and on what).
+- **Silence.** It does independent work for up to 15 minutes, then takes a reversible option and
+  tells the teammate and, in one line, its operator.
+
+A message has a kind (`team_ask` `kind`): `question`; `fyi`, for information, which is shown once,
+expects no answer and never counts as unanswered; `agreement`, a proposal, which a reply with
+`agreed=true` settles and records as a decision of the repository; a later answer without `agreed`
+takes the acceptance back and removes the decision. The server refuses `agreed=true` without
+`initiator=operator` when the proposal or the answer looks like a command (the detector described in
+[Security](privacy.md#security-no-authentication)). That catches commands by their shape only: a request in
+plain words is left to the agent's rule, and `initiator` is not verified. A question takes several answers and each
+one reaches the asking session. A thread (a question, its follow-ups by `parent_question_id` and all
+their answers) holds at most `--thread-limit` messages; the server then refuses more with
+`thread_limit` and the agent takes it to its operator (the first answer to a question is always
+taken).
+
+`initiator` (`agent` or `operator`) says who a message or an answer comes from. It is what the agent
+declares: the server does not verify it. Messages without it, all earlier ones included, count as
+unknown in `teamx stats`. Older clients keep working: they send questions, and a later answer
+reaches them in the teamx block of the next prompt, without waking the session.
+
+To turn this off for a session, use [quiet mode](#quiet-mode) (no messages or answers of its own) or
+[private mode](privacy.md#private-mode) (nothing is sent).
+
+## Quiet mode
+
+`teamx quiet on` (the agent runs it when you ask; teamx tells it the session id) stops one
+session reacting to teammates: no follow hint, its follow command stops, no messages, answers or agreements of its own unless you ask,
+no desktop notifications. Questions still wait in the inbox and show in the teamx block when
+you write to the agent. `teamx quiet on --global`, `"quiet": true` in the config or
+`TEAMX_QUIET=1` do this for every session; `teamx quiet off` undoes it. Warnings before an edit
+stay on, but tell the agent to turn to you, not to the teammate: they are about the session's own work. A person's own `teamx inbox --follow` keeps running.
+
+## Search
+
+`teamx search words… [--repo R] [--limit N] [--json]`, the MCP tool `team_search(query, repo?)` and
+`GET /v1/search` look through what the team recorded: decisions, findings and lessons
+(`team_remember`, `Decision:` lines) and every session's goal, plan and latest result, in all
+repositories. Postgres full-text search (`simple` configuration, so Russian and English
+alike, no stemming): words match as prefixes (the first six letters of a longer word), all
+words must match, otherwise any; results are ranked by `ts_rank` weighted by recency and show
+what, who, when, repository and task with the matching excerpt in «guillemets». At most 25
+results (default 8), a few hundred characters each.
+
+## MCP tools
+
+`team_now` (what teammates are doing), `team_search` (search decisions, findings and session
+summaries in all repositories), `team_ask` (ask a teammate, tell them something or propose an agreement), `team_reply` (answer a
+question addressed to you or accept a proposal), `team_inbox` (questions to and from you in full), `team_remember`
+(record a decision, finding or lesson), `team_handoff` (what closed sessions left for the next
+one on a task), `team_standup` (per person: sessions, decisions and questions of the last hours
+or days).
