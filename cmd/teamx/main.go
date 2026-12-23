@@ -8,7 +8,7 @@
 //	teamx healthcheck [--url URL]                exit 0 when the server and its database answer
 //	teamx spool flush                            deliver events queued by short-lived hooks
 //	teamx now|ask|inbox|reply|remember           the team from a terminal (for people)
-//	teamx watch | standup | stats | doctor               live feed, digest per person, setup check
+//	teamx watch | standup | stats | doctor       live feed, digest per person, setup check
 //	teamx quiet on|off|status                    stop a session (or all) reacting to teammates
 //	teamx update [--check]                       replace this binary with the latest release
 package main

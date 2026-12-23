@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/client"
 )
 
 // stats shows how much the agents settle among themselves (GET /v1/stats).
@@ -28,6 +30,10 @@ func (x *cli) stats(args []string) error {
 	}
 	var out api.StatsResponse
 	if err := x.call("GET", "/v1/stats?"+q.Encode(), nil, &out); err != nil {
+		var h *client.HTTPError
+		if errors.As(err, &h) && h.Status == 404 && !strings.Contains(h.Msg, "unknown teammate") {
+			return errors.New("the teamx server is older than this client and has no stats")
+		}
 		return err
 	}
 	if *asJSON {

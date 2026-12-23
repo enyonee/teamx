@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -147,6 +148,101 @@ func TestAgreement(t *testing.T) {
 	}
 }
 
+// An answer after the acceptance is an ordinary one; without agreed it takes the acceptance back:
+// the decision leaves the digest, the search and the handoff, and may be accepted again.
+func TestAgreementWithdrawn(t *testing.T) {
+	s := newSvc(t, core.Config{ThreadLimit: 6})
+	startAt(t, s, "a1", alice, repo, "feat-a")
+	startAt(t, s, "b1", bob, repo, "feat-b")
+	id := askQ(t, s, api.AskRequest{Question: "I edit store.go first", Repo: repo, SessionID: "b1", Kind: api.KindAgreement})
+	reply := func(text string, agreed bool) api.ReplyResponse {
+		t.Helper()
+		return replyQ(t, s, api.ReplyRequest{QuestionID: id, Answer: text, Agreed: agreed, SessionID: "a1"})
+	}
+	decisions := func() int {
+		t.Helper()
+		res, err := s.Search(ctx, "store", repo, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, h := range res.Hits {
+			if h.Kind == "decision" {
+				n++
+			}
+		}
+		return n
+	}
+	if r := reply("fine", true); !r.Agreed || decisions() != 1 {
+		t.Fatalf("accept: %+v", r)
+	}
+	if r := prompt(t, s, "b1", bob); !strings.Contains(r.Notice, "🤝") {
+		t.Fatalf("accepted: %s", r.Notice)
+	}
+	// more on the accepted proposal: the agreement stands, the answer is an ordinary one
+	if r := reply("I am done by noon", true); r.Agreed || r.Withdrawn || decisions() != 1 {
+		t.Fatalf("addition: %+v", r)
+	}
+	if r := prompt(t, s, "b1", bob); strings.Contains(r.Notice, "🤝") || !strings.Contains(r.Context, "answered \"I edit store.go first\":\n  I am done by noon") {
+		t.Fatalf("addition: %s\n%s", r.Notice, r.Context)
+	}
+	ev(t, s, api.SessionEnd, "a1", alice, nil) // its handoff carries the decision
+	if r := reply("no, I need the file now", false); !r.Withdrawn || decisions() != 0 {
+		t.Fatalf("withdraw: %+v, %d decisions", r, decisions())
+	}
+	if h, err := s.Handoffs(ctx, repo, "feat-a"); err != nil || len(h.Handoffs) != 1 || len(h.Handoffs[0].Decisions) != 0 {
+		t.Fatalf("handoff: %+v %v", h, err)
+	}
+	r := prompt(t, s, "b1", bob)
+	if strings.Contains(r.Notice, "🤝") || strings.Contains(r.Context, "recorded as a decision") ||
+		!strings.Contains(r.Context, "no longer agreed") || !strings.Contains(r.Context, "I need the file now") {
+		t.Fatalf("withdrawn: %s\n%s", r.Notice, r.Context)
+	}
+	if d := ev(t, s, api.SessionStart, "b2", bob, nil).Context; strings.Contains(d, "] Agreed (") {
+		t.Fatalf("digest still lists it: %s", d)
+	}
+	if r := reply("fine", true); !r.Agreed || decisions() != 1 {
+		t.Fatalf("accept again: %+v", r)
+	}
+	// the thread is full now, and the acceptance can still be taken back
+	if _, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: id, Answer: "more", Agreed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: id, Answer: "and more", Agreed: true}); status(err) != http.StatusConflict {
+		t.Fatalf("limit: %v", err)
+	}
+	if r := reply("no", false); !r.Withdrawn || decisions() != 0 {
+		t.Fatalf("withdraw at the limit: %+v", r)
+	}
+}
+
+// Follow-ups sent at once do not pass the thread limit together.
+func TestConcurrentFollowUps(t *testing.T) {
+	s := newSvc(t, core.Config{ThreadLimit: 5})
+	startAt(t, s, "a1", alice, repo, "feat-a")
+	startAt(t, s, "b1", bob, repo, "feat-b")
+	root := askQ(t, s, api.AskRequest{Question: "root", SessionID: "b1"})
+	var ok, limited atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			_, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: fmt.Sprintf("follow-up %d", i), ParentQuestionID: root})
+			switch status(err) {
+			case 200:
+				ok.Add(1)
+			case http.StatusConflict:
+				limited.Add(1)
+			default:
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if ok.Load() != 4 || limited.Load() != 8 {
+		t.Fatalf("stored %d, limited %d", ok.Load(), limited.Load())
+	}
+}
+
 // A thread of follow-ups and answers stops at the limit; a first answer is always taken.
 func TestThreadLimit(t *testing.T) {
 	s := newSvc(t, core.Config{ThreadLimit: 4})
@@ -164,6 +260,10 @@ func TestThreadLimit(t *testing.T) {
 	}
 	_, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "four", ParentQuestionID: q1})
 	limited("follow-up", err)
+	// a retry of an open question is a duplicate, not one more message
+	if d, err := s.Ask(ctx, api.AskRequest{Actor: bob, ToUser: "alice", Question: "three", ParentQuestionID: q2}); err != nil || !d.Duplicate || d.QuestionID != q3 {
+		t.Fatalf("duplicate at the limit: %+v %v", d, err)
+	}
 	_, err = s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: q1, Answer: "1 again"})
 	limited("another answer", err)
 	replyQ(t, s, api.ReplyRequest{QuestionID: q3, Answer: "3"})

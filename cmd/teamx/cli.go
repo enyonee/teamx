@@ -252,7 +252,11 @@ func (x *cli) ask(args []string) error {
 	if err != nil {
 		return err
 	}
+	old := out.Unsupported(*kind)
 	if *asJSON {
+		if old != "" {
+			fmt.Fprintln(x.errw, old)
+		}
 		return x.printJSON(out)
 	}
 	if out.Duplicate {
@@ -265,7 +269,9 @@ func (x *cli) ask(args []string) error {
 	} else {
 		fmt.Fprintln(x.out, "They have no live session: the question waits in their inbox until they start one.")
 	}
-	if *kind == api.KindFYI {
+	if old != "" {
+		fmt.Fprintln(x.out, old)
+	} else if *kind == api.KindFYI {
 		return nil // nothing was asked: no stored context, no answer to wait for
 	}
 	if strings.TrimSpace(out.AutoAnswer) != "" {
@@ -418,13 +424,21 @@ func (x *cli) reply(args []string) error {
 	if err != nil {
 		return err
 	}
+	old := out.Unsupported(*agreed)
 	if *asJSON {
+		if old != "" {
+			fmt.Fprintln(x.errw, old)
+		}
 		return x.printJSON(out)
 	}
-	if out.AlreadyAnswered {
+	if old != "" {
+		fmt.Fprintln(x.out, old)
+	} else if out.AlreadyAnswered {
 		fmt.Fprintf(x.out, "Question #%d already has this answer; nothing was added.\n", id)
 	} else if out.Agreed {
 		fmt.Fprintf(x.out, "Agreed on #%d; recorded as a decision. The asker sees it on their next turn.\n", id)
+	} else if out.Withdrawn {
+		fmt.Fprintf(x.out, "Took back the agreement on #%d; its decision is no longer listed. The asker sees it on their next turn.\n", id)
 	} else {
 		fmt.Fprintf(x.out, "Answered question #%d. The asker sees it on their next turn.\n", id)
 	}

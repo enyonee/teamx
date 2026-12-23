@@ -174,7 +174,6 @@ func TestInboxFollowNetworkErrors(t *testing.T) {
 	}
 }
 
-// Teammates' names and texts lose control characters (terminal escapes, NUL, BEL) and line breaks.
 // Every answer of a question is its own item (the first keeps the key of older clients); a message
 // for information asks for no answer; a proposal says how to accept it.
 func TestFollowKinds(t *testing.T) {
@@ -200,6 +199,7 @@ func TestFollowKinds(t *testing.T) {
 	}
 }
 
+// Teammates' names and texts lose control characters (terminal escapes, NUL, BEL) and line breaks.
 func TestFollowLinesSanitized(t *testing.T) {
 	ans := "ok\x07\x00 done"
 	evs := followEvents(map[string][]core.InboxItem{

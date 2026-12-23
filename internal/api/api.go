@@ -186,6 +186,17 @@ type AskResponse struct {
 	// HasCommand: the stored-context answer or a source looks like a command (the note then
 	// carries teamx's warning).
 	HasCommand bool `json:"has_command,omitempty"`
+	// Kind is the kind the message was stored as; empty from a server that knows only questions.
+	Kind string `json:"kind,omitempty"`
+}
+
+// Unsupported says that a server older than this client stored a message of another kind as an
+// ordinary question, else "".
+func (r AskResponse) Unsupported(kind string) string {
+	if r.Kind != "" || kind == "" || kind == KindQuestion {
+		return ""
+	}
+	return "The teamx server is older than this client and knows no kind " + kind + ": the message was sent as an ordinary question."
 }
 
 // ReplyRequest answers a question from the inbox.
@@ -211,8 +222,24 @@ type ReplyResponse struct {
 	// Answers counts the answers of the question, this one included.
 	Answers int `json:"answers,omitempty"`
 	// Agreed: this reply settled the proposal, recorded as a decision.
-	Agreed bool   `json:"agreed,omitempty"`
-	Note   string `json:"note,omitempty"`
+	Agreed bool `json:"agreed,omitempty"`
+	// Withdrawn: this reply took an earlier acceptance back; the decision is no longer listed.
+	Withdrawn bool   `json:"withdrawn,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
+// Unsupported says what a server older than this client did with the reply, "" for a server
+// that takes several answers and agreements (it always counts Answers).
+func (r ReplyResponse) Unsupported(agreed bool) string {
+	switch {
+	case !r.OK || r.Answers > 0:
+		return ""
+	case r.AlreadyAnswered:
+		return "The teamx server is older than this client and keeps only the first answer of a question: this answer was NOT stored. Send it as a new message."
+	case agreed:
+		return "The teamx server is older than this client and knows no agreements: the answer was sent as plain text, no decision was recorded."
+	}
+	return ""
 }
 
 // Answer is one answer to a question.
@@ -220,6 +247,11 @@ type Answer struct {
 	TS        string `json:"ts"` // RFC 3339
 	Text      string `json:"text"`
 	Initiator string `json:"initiator,omitempty"`
+	// Agreed: this answer accepted the proposal (DecisionID is the decision it left, 0 when the
+	// same one was recorded before); Withdrawn: this one took the acceptance back.
+	Agreed     bool  `json:"agreed,omitempty"`
+	DecisionID int64 `json:"decision_id,omitempty"`
+	Withdrawn  bool  `json:"withdrawn,omitempty"`
 }
 
 // Declared counts messages or answers by who started them, as the agents declared it.

@@ -411,8 +411,11 @@ The rules teamx gives every agent:
 
 A message has a kind (`team_ask` `kind`): `question`; `fyi`, for information, which is shown once,
 expects no answer and never counts as unanswered; `agreement`, a proposal, which a reply with
-`agreed=true` settles and records as a decision of the repository. A proposal that contains a
-command can be accepted only with `initiator=operator`. A question takes several answers and each
+`agreed=true` settles and records as a decision of the repository; a later answer without `agreed`
+takes the acceptance back and removes the decision. The server refuses `agreed=true` without
+`initiator=operator` when the proposal or the answer looks like a command (the detector described in
+[Security](#security-no-authentication)). That catches commands by their shape only: a request in
+plain words is left to the agent's rule, and `initiator` is not verified. A question takes several answers and each
 one reaches the asking session. A thread (a question, its follow-ups by `parent_question_id` and all
 their answers) holds at most `--thread-limit` messages; the server then refuses more with
 `thread_limit` and the agent takes it to its operator (the first answer to a question is always
@@ -423,17 +426,17 @@ declares: the server does not verify it. Messages without it, all earlier ones i
 unknown in `teamx stats`. Older clients keep working: they send questions, and a later answer
 reaches them in the teamx block of the next prompt, without waking the session.
 
-To turn this off for a session, use [quiet mode](#quiet-mode) (no answers of its own) or
+To turn this off for a session, use [quiet mode](#quiet-mode) (no messages or answers of its own) or
 [private mode](#private-mode) (nothing is sent).
 
 ### Quiet mode
 
 `teamx quiet on` (the agent runs it when you ask; teamx tells it the session id) stops one
-session reacting to teammates: no follow hint, its follow command stops, no answers of its own,
+session reacting to teammates: no follow hint, its follow command stops, no messages, answers or agreements of its own unless you ask,
 no desktop notifications. Questions still wait in the inbox and show in the teamx block when
 you write to the agent. `teamx quiet on --global`, `"quiet": true` in the config or
 `TEAMX_QUIET=1` do this for every session; `teamx quiet off` undoes it. Warnings before an edit
-stay on: they are about the session's own work. A person's own `teamx inbox --follow` keeps running.
+stay on, but tell the agent to turn to you, not to the teammate: they are about the session's own work. A person's own `teamx inbox --follow` keeps running.
 
 ## Privacy
 

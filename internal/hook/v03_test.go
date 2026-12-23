@@ -96,6 +96,13 @@ func TestPrecheckWarnsOncePerFileAndSession(t *testing.T) {
 	if got := n.Load(); got != 3 {
 		t.Fatalf("%d requests, want 3", got)
 	}
+	// quiet mode: the agent turns to its operator, it does not write to the teammate
+	if err := hook.SetQuiet("s3", true); err != nil {
+		t.Fatal(err)
+	}
+	if w := edit("s3", "store.go"); !strings.Contains(w, "store.go: Alice") || !strings.Contains(w, "tell your operator") || strings.Contains(w, "team_ask") {
+		t.Fatalf("quiet warning: %q", w)
+	}
 	// Codex: apply_patch names the files in the patch
 	out, _ := runAgent(t, c, "codex", "PreToolUse", map[string]any{"session_id": "x1", "cwd": cwd, "tool_name": "apply_patch",
 		"tool_input": map[string]any{"command": "*** Begin Patch\n*** Update File: store.go\n@@\n-a\n+b\n*** End Patch\n"}})

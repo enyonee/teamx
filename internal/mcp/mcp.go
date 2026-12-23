@@ -59,7 +59,7 @@ var tools = []map[string]any{
 			"work or you lack a fact they have. kind: question (default); agreement — a proposal about something reversible " +
 			"inside your own task (order of work, who edits which file, a format), recorded as a decision once they accept; " +
 			"fyi — for information, no answer expected. Merge, deploy, access, deletion and scope are your operator's to decide. " +
-			"Set parent_question_id when you ask while answering another question " +
+			"Always set parent_question_id when you ask while answering another question " +
 			"or follow up on an earlier one: the question then goes to the teammate's session that took part in it. " +
 			"Any other question goes to the session where the teammate last sent a message.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"to_user", "question", "initiator"},
@@ -71,7 +71,8 @@ var tools = []map[string]any{
 	{"name": "team_reply",
 		"description": "Answer a teammate's question (question_id from the teamx block). You may answer again to add or " +
 			"correct something: every answer reaches the asker. agreed=true accepts a proposal (kind agreement) and records " +
-			"it as a decision: only for something reversible inside the task your operator already gave you.",
+			"it as a decision: only for something reversible inside the task your operator already gave you; a later answer " +
+			"without agreed takes the acceptance back.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"question_id", "answer", "initiator"},
 			"properties": map[string]any{"question_id": map[string]any{"type": "integer"},
 				"answer":    map[string]any{"type": "string"},
@@ -324,12 +325,18 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 		err := s.Client.Do(ctx, "POST", "/v1/ask", api.AskRequest{Actor: actor, ToUser: args.ToUser,
 			Question: redact.String(args.Question), Repo: repo, Task: ident.Task(s.Cwd), SessionID: session,
 			ParentQuestionID: int64(args.ParentQuestionID), Kind: args.Kind, Initiator: args.Initiator}, &out)
+		if w := out.Unsupported(args.Kind); err == nil && w != "" {
+			out.Note = w + "\n" + out.Note
+		}
 		return out, err
 	case "team_reply":
 		var out api.ReplyResponse
 		err := s.Client.Do(ctx, "POST", "/v1/reply", api.ReplyRequest{Actor: actor,
 			QuestionID: int64(args.QuestionID), Answer: redact.String(args.Answer), SessionID: session,
 			Agreed: args.Agreed, Initiator: args.Initiator}, &out)
+		if w := out.Unsupported(args.Agreed); err == nil && w != "" {
+			out.Note = w
+		}
 		return out, err
 	case "team_inbox":
 		var out map[string]any

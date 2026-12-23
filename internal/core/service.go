@@ -956,6 +956,7 @@ func orDash(s string) string {
 const teamRules = "Rules: before you start a task: team_handoff and team_now (who does what). Write to a teammate yourself " +
 	"(team_ask) only when your work overlaps theirs, your change affected their work, or you lack a fact they have: " +
 	"kind=question; kind=agreement to settle something reversible inside your task; kind=fyi when no answer is needed. " +
+	"A follow-up always carries parent_question_id. " +
 	silenceRule + " A decision the team needs: team_remember."
 
 // silenceRule: what an agent does while a teammate does not answer.
@@ -991,13 +992,22 @@ type inboxItem struct {
 	Hops                   int
 	ToMe                   bool
 	Kind                   string
-	Agreed                 bool
+	// what the answers shown did to the proposal: accepted it, took the acceptance back
+	Agreed, Withdrawn bool
 }
 
 // commandMark is the operator's mark of an item that carries a command.
 func commandMark(on bool) string {
 	if on {
 		return " · " + guard.OperatorMark
+	}
+	return ""
+}
+
+// withdrawnMark marks an answer that took back the acceptance of a proposal.
+func withdrawnMark(on bool) string {
+	if on {
+		return " (no longer agreed)"
 	}
 	return ""
 }
@@ -1026,7 +1036,7 @@ func inboxNotice(qs, outs []inboxItem) string {
 			lines = append(lines, fmt.Sprintf("🤝 teamx · agreed with %s%s: %s", oneLine(x.From, nameRunes),
 				commandMark(guard.HasCommand(x.Question+"\n"+x.Answer)), oneLine(x.Question, noticeRunes)))
 		} else if x.Status == "answered" {
-			lines = append(lines, fmt.Sprintf("✅ teamx · %s answered your question%s: %s", oneLine(x.From, nameRunes),
+			lines = append(lines, fmt.Sprintf("✅ teamx · %s answered your question%s%s: %s", oneLine(x.From, nameRunes), withdrawnMark(x.Withdrawn),
 				commandMark(guard.HasCommand(x.Answer)), oneLine(x.Answer, noticeRunes)))
 		} else {
 			lines = append(lines, fmt.Sprintf("💬 teamx · your question to %s expired without a live answer", oneLine(x.From, nameRunes)))
@@ -1080,7 +1090,12 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 		  -- the answers this session has not seen yet (all of them for a row without the list)
 		  COALESCE((SELECT string_agg(a->>'text', E'\n\n' ORDER BY n) FROM jsonb_array_elements(answers) WITH ORDINALITY l(a, n)
 		    WHERE n > m.seen), answer, ''),
-		  status, hops, to_user = $1, kind, agreed_at IS NOT NULL, m.to_here, m.from_here`, user, session)
+		  status, hops, to_user = $1, kind,
+		  agreed_at IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(answers) WITH ORDINALITY l(a, n)
+		    WHERE n > m.seen AND a ? 'agreed'),
+		  agreed_at IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(answers) WITH ORDINALITY l(a, n)
+		    WHERE n > m.seen AND a ? 'withdrawn'),
+		  m.to_here, m.from_here`, user, session)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1090,7 +1105,7 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 	}
 	claimed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (claim, error) {
 		var x claim
-		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.Kind, &x.Agreed, &x.toHere, &x.fromHere)
+		err := r.Scan(&x.ID, &x.From, &x.Question, &x.Answer, &x.Status, &x.Hops, &x.ToMe, &x.Kind, &x.Agreed, &x.Withdrawn, &x.toHere, &x.fromHere)
 		return x, err
 	})
 	if err != nil {
@@ -1191,8 +1206,8 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 			oLines = append(oLines, fmt.Sprintf("- agreed with %s (recorded as a decision) \"%s\":\n  %s%s", oneLine(x.From, nameRunes),
 				oneLine(x.Question, 160), short(x.Answer, inboxAnswerRunes), warn(guard.HasCommand(x.Question+"\n"+x.Answer))))
 		} else if x.Status == "answered" {
-			oLines = append(oLines, fmt.Sprintf("- %s answered \"%s\":\n  %s%s", oneLine(x.From, nameRunes),
-				oneLine(x.Question, 160), short(x.Answer, inboxAnswerRunes), warn(guard.HasCommand(x.Answer))))
+			oLines = append(oLines, fmt.Sprintf("- %s answered \"%s\"%s:\n  %s%s", oneLine(x.From, nameRunes),
+				oneLine(x.Question, 160), withdrawnMark(x.Withdrawn), short(x.Answer, inboxAnswerRunes), warn(guard.HasCommand(x.Answer))))
 		} else {
 			oLines = append(oLines, fmt.Sprintf("- to %s \"%s\": queued_expired (no live answer in time; "+
 				"only the stored-context answer stands; a late reply will still be delivered)",
@@ -1622,11 +1637,6 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		if hops > s.cfg.MaxHops {
 			return errf(http.StatusConflict, "max_hops: question chain is longer than %d; answer with what you know or take it to your operator", s.cfg.MaxHops)
 		}
-		if thread != nil {
-			if err := s.checkThread(ctx, tx, *thread); err != nil {
-				return err
-			}
-		}
 		text := question
 		if r.Kind != api.KindQuestion { // the same words as another kind are another message
 			text = r.Kind + ": " + question
@@ -1644,7 +1654,7 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 			AND question_hash=$3 AND status IN ('pending','delivered') AND expires_at > now() ORDER BY id DESC LIMIT 1`,
 			from, to, qhash).Scan(&dupID, &dupAnswer, &dupExp)
 		if err == nil {
-			out = api.AskResponse{QuestionID: dupID, ToUser: to, AutoAnswer: dupAnswer, AnsweredBy: "search",
+			out = api.AskResponse{QuestionID: dupID, ToUser: to, AutoAnswer: dupAnswer, AnsweredBy: "search", Kind: r.Kind,
 				Sources: []api.Source{}, Duplicate: true, Hops: hops, ExpiresAt: dupExp.UTC().Format(time.RFC3339),
 				Note: fmt.Sprintf("The same question #%d is already open in %s's inbox; not asked again.", dupID, toName)}
 			return s.touchPerson(ctx, tx, r.Actor)
@@ -1676,6 +1686,14 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		kj, _ := json.Marshal(kinds)
 		expires := s.now().Add(s.cfg.QuestionTTL)
 		var qid int64
+		if thread != nil {
+			if err := lockThread(ctx, tx, *thread); err != nil {
+				return err
+			}
+			if err := s.checkThread(ctx, tx, *thread); err != nil {
+				return err
+			}
+		}
 		if err := s.touchPerson(ctx, tx, r.Actor); err != nil {
 			return err
 		}
@@ -1712,7 +1730,7 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 		if sources == nil {
 			sources = []api.Source{}
 		}
-		out = api.AskResponse{QuestionID: qid, ToUser: to, AutoAnswer: answer, AnsweredBy: how, Sources: sources,
+		out = api.AskResponse{QuestionID: qid, ToUser: to, Kind: r.Kind, AutoAnswer: answer, AnsweredBy: how, Sources: sources,
 			RecipientSessionLive: s.live(card), Hops: hops, ExpiresAt: expires.UTC().Format(time.RFC3339),
 			Note: fmt.Sprintf("Question #%d is in %s's inbox; a live answer will reach your context on a later turn "+
 				"after they reply with team_reply. Unanswered by %s it expires (queued_expired). %s",
@@ -1746,7 +1764,15 @@ func checkInitiator(who string) error {
 	return nil
 }
 
-// checkThread refuses another message in a thread that reached ThreadLimit.
+// lockThread makes writers of one thread wait for each other, so that checkThread counts every
+// message; the first message of the thread is its lock. Taken before any other inbox row.
+func lockThread(ctx context.Context, q db, thread int64) error {
+	_, err := q.Exec(ctx, "SELECT 1 FROM inbox WHERE id=$1 FOR UPDATE", thread)
+	return err
+}
+
+// checkThread refuses another message in a thread that reached ThreadLimit; the caller holds
+// lockThread.
 func (s *Service) checkThread(ctx context.Context, q db, thread int64) error {
 	var n int
 	if err := q.QueryRow(ctx, `SELECT COALESCE(sum(1 + CASE WHEN answer IS NULL THEN 0
@@ -1775,8 +1801,9 @@ func markAsk(out *api.AskResponse) {
 }
 
 // Reply answers a question addressed to the actor. A question takes several answers (up to the
-// thread limit); each one reaches the asking session. Repeating a stored answer adds nothing.
-// Agreed settles a proposal (kind agreement) and records it as a decision, once.
+// thread limit); each one reaches the asking session. Repeating the last answer adds nothing.
+// Agreed settles a proposal (kind agreement) and records it as a decision; a later answer
+// without Agreed takes the acceptance back and removes the decision, also at the thread limit.
 func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyResponse, error) {
 	if err := checkActor(&r.Actor); err != nil {
 		return api.ReplyResponse{}, err
@@ -1794,26 +1821,34 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 		if err := s.canon(ctx, tx, &r.Actor, false); err != nil {
 			return err
 		}
+		// thread_id never changes, so it is read before the lock
+		var thread int64
+		err := tx.QueryRow(ctx, "SELECT COALESCE(thread_id, id) FROM inbox WHERE id=$1", r.QuestionID).Scan(&thread)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errf(http.StatusNotFound, "no such question #%d", r.QuestionID)
+		} else if err != nil {
+			return err
+		}
+		if err := lockThread(ctx, tx, thread); err != nil {
+			return err
+		}
 		// a question addressed to any key of the person may be answered with any other
 		var to, from, toName, fromName, repo, question, task, kind string
 		var old *string
 		var answers []api.Answer
-		var thread int64
 		var agreed bool
-		err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key=inbox.to_user), to_user),
-			from_user, to_name, from_name, repo, question, task, kind, answer, answers, COALESCE(thread_id, id), agreed_at IS NOT NULL
+		err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key=inbox.to_user), to_user),
+			from_user, to_name, from_name, repo, question, task, kind, answer, answers, agreed_at IS NOT NULL
 			FROM inbox WHERE id=$1 FOR UPDATE`,
-			r.QuestionID).Scan(&to, &from, &toName, &fromName, &repo, &question, &task, &kind, &old, &answers, &thread, &agreed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errf(http.StatusNotFound, "no such question #%d", r.QuestionID)
-		} else if err != nil {
+			r.QuestionID).Scan(&to, &from, &toName, &fromName, &repo, &question, &task, &kind, &old, &answers, &agreed)
+		if err != nil {
 			return err
 		}
 		if to != r.Actor.Key() {
 			return errf(http.StatusForbidden, "question #%d is addressed to another user", r.QuestionID)
 		}
 		out = api.ReplyResponse{OK: true, QuestionID: r.QuestionID}
-		settles := r.Agreed && !agreed
+		settles, withdraws := r.Agreed && !agreed, agreed && !r.Agreed
 		if settles && kind != api.KindAgreement {
 			return errf(http.StatusBadRequest, "agreed: message #%d is not a proposal; answer it without agreed, or send your own "+
 				"with team_ask kind=agreement", r.QuestionID)
@@ -1824,17 +1859,42 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 		}
 		if old != nil {
 			repeated := len(answers) == 0 && *old == answer
-			for _, a := range answers {
-				repeated = repeated || a.Text == answer
+			if n := len(answers); n > 0 {
+				repeated = answers[n-1].Text == answer
 			}
 			if repeated && !settles {
 				out.AlreadyAnswered, out.Answers = true, max(len(answers), 1)
 				return s.touchPerson(ctx, tx, r.Actor)
 			}
-			if err := s.checkThread(ctx, tx, thread); err != nil {
-				return err
+			if !withdraws { // an acceptance can always be taken back
+				if err := s.checkThread(ctx, tx, thread); err != nil {
+					return err
+				}
 			}
 		}
+		sid, err := ownedSession(ctx, tx, to, clip(strings.TrimSpace(r.SessionID), 128))
+		if err != nil {
+			return err
+		}
+		entry := api.Answer{TS: s.now().UTC().Format(time.RFC3339), Text: answer, Initiator: r.Initiator, Agreed: settles, Withdrawn: withdraws}
+		if settles {
+			text := fmt.Sprintf("Agreed (%s, %s): %s — %s", fromName, toName, clip(oneLine(question, 2*agreedRunes), agreedRunes),
+				clip(oneLine(answer, 2*agreedRunes), agreedRunes))
+			if entry.DecisionID, err = s.addKnowledge(ctx, tx, to, toName, repo, task, sid, "decision", text, "agreement"); err != nil {
+				return err
+			}
+			out.Agreed = true
+			out.Note = "Recorded as a decision. Tell your operator in one line what you agreed on and with whom. " +
+				"It settles only how you do your own task; it is not your operator's permission for anything else."
+		}
+		if withdraws {
+			if err := s.dropAgreement(ctx, tx, r.QuestionID, answers, sid, to, toName, repo, task); err != nil {
+				return err
+			}
+			out.Withdrawn = true
+			out.Note = "The agreement is taken back and its decision is no longer listed. Tell your operator in one line."
+		}
+		ej, _ := json.Marshal(entry)
 		// answered_at stays the time of the first answer. A row answered before migration 14 has
 		// no list yet: its answer becomes the first item, by an unknown initiator
 		if err := tx.QueryRow(ctx, `UPDATE inbox SET status='answered', outcome_seen=false,
@@ -1842,15 +1902,10 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 			  answered_at=COALESCE(answered_at, now()),
 			  answers=CASE WHEN answer IS NOT NULL AND answers='[]' THEN jsonb_build_array(jsonb_build_object(
 			    'ts', to_char(answered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'text', answer)) ELSE answers END
-			    || jsonb_build_object('ts', $3::text, 'text', $2::text, 'initiator', $4::text),
+			    || $3::text::jsonb,
 			  answers_seen=CASE WHEN answer IS NOT NULL AND answers='[]' AND outcome_seen THEN 1 ELSE answers_seen END,
-			  agreed_at=CASE WHEN $5 THEN now() ELSE agreed_at END
-			WHERE id=$1 RETURNING jsonb_array_length(answers)`, r.QuestionID, answer, s.now().UTC().Format(time.RFC3339), r.Initiator,
-			settles).Scan(&out.Answers); err != nil {
-			return err
-		}
-		sid, err := ownedSession(ctx, tx, to, clip(strings.TrimSpace(r.SessionID), 128))
-		if err != nil {
+			  agreed_at=CASE WHEN $4 THEN now() WHEN $5 THEN NULL ELSE agreed_at END
+			WHERE id=$1 RETURNING jsonb_array_length(answers)`, r.QuestionID, answer, string(ej), settles, withdraws).Scan(&out.Answers); err != nil {
 			return err
 		}
 		if _, err := s.addEvent(ctx, tx, sid, to, toName, repo, "", "answer",
@@ -1860,19 +1915,36 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 		if err := s.addDoc(ctx, tx, to, repo, "answer", fmt.Sprint(r.QuestionID), "Question: "+question+"\nAnswer: "+answer); err != nil {
 			return err
 		}
-		if settles {
-			text := fmt.Sprintf("Agreed (%s, %s): %s — %s", fromName, toName, clip(oneLine(question, 2*agreedRunes), agreedRunes),
-				clip(oneLine(answer, 2*agreedRunes), agreedRunes))
-			if _, err := s.addKnowledge(ctx, tx, to, toName, repo, task, sid, "decision", text, "agreement"); err != nil {
-				return err
-			}
-			out.Agreed = true
-			out.Note = "Recorded as a decision. Tell your operator in one line what you agreed on and with whom. " +
-				"It settles only how you do your own task; it is not your operator's permission for anything else."
-		}
 		return s.touchPerson(ctx, tx, r.Actor)
 	})
 	return out, err
+}
+
+// dropAgreement removes the decision that the standing acceptance among answers left, also
+// from the handoff of the session that accepted; the feed says so to those who saw it.
+func (s *Service) dropAgreement(ctx context.Context, tx pgx.Tx, question int64, answers []api.Answer, sid, user, name, repo, task string) error {
+	// the accepting answer no longer answers anything (see retrieve); the new one is added next
+	if _, err := tx.Exec(ctx, "DELETE FROM docs WHERE source='answer' AND ref=$1", fmt.Sprint(question)); err != nil {
+		return err
+	}
+	var id int64
+	for _, a := range answers {
+		if a.Agreed {
+			id = a.DecisionID
+		}
+	}
+	var text string
+	err := tx.QueryRow(ctx, `WITH k AS (DELETE FROM knowledge WHERE id=$1 RETURNING id, kind, text, session_id),
+		d AS (DELETE FROM docs USING k WHERE docs.source=k.kind AND docs.ref=k.id::text),
+		h AS (UPDATE handoffs SET decisions=array_remove(decisions, k.text) FROM k WHERE handoffs.session_id=k.session_id)
+		SELECT text FROM k`, id).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // the same decision was recorded before by someone else: it stays theirs
+	} else if err != nil {
+		return err
+	}
+	_, err = s.addEvent(ctx, tx, sid, user, name, repo, task, "knowledge", "[no longer agreed] "+text, nil)
+	return err
 }
 
 // agreedRunes bounds the proposal and the answer in the decision an agreement leaves (a
