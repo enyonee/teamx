@@ -3,7 +3,7 @@
 What changed in each release. Archives and checksums are on the
 [releases page](https://github.com/enyonee/teamx/releases).
 
-## Unreleased (v0.4.1)
+## v0.4.1 (2026-12-23)
 
 - A question only a person can answer can be marked as passed to them (`team_reply` with
   `to_operator`, `teamx reply <id> --to-operator`). The asker sees it at once, and the question then
