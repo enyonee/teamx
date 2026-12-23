@@ -61,3 +61,51 @@ func TestMCPTellsOldServer(t *testing.T) {
 		}
 	}
 }
+
+// What v0.4.1 added reaches the server as declared, and an older one is named as the reason.
+func TestMCPToOperatorAnnounceInbox(t *testing.T) {
+	old := false
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, r.URL.RequestURI()+" "+string(b))
+		switch {
+		case old && r.URL.Path == "/v1/announce":
+			http.NotFound(w, r)
+		case old && r.URL.Path == "/v1/reply":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"answer required"}`))
+		case r.URL.Path == "/v1/inbox":
+			_, _ = w.Write([]byte(`{"view":"open","to_me":[],"from_me":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true,"to_operator":true}`))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("TEAMX_USER_NAME", "Alice")
+	t.Setenv("TEAMX_USER_EMAIL", "alice@example.invalid")
+	t.Setenv("TEAMX_REPO", "github.com/acme/app")
+	s := &Server{Client: &client.Client{URL: srv.URL, HTTP: srv.Client()}, Cwd: t.TempDir(), Session: func() string { return "s1" }}
+	for _, x := range []struct{ tool, args, sent string }{
+		{"team_reply", `{"question_id":1,"to_operator":true,"initiator":"agent"}`, `"to_operator":true`},
+		{"team_announce", `{"text":"v2 is out","initiator":"operator"}`, `"initiator":"operator"`},
+		{"team_announce", `{"text":"v2 is out"}`, `"initiator":""`}, // left out: not guessed, the server refuses
+		{"team_inbox", `{}`, "view=open"},
+		{"team_inbox", `{"question_id":"5"}`, "id=5"},
+		{"team_inbox", `{"history":true}`, "/v1/inbox?user=alice%40example.invalid "},
+	} {
+		if _, err := s.call(x.tool, json.RawMessage(x.args)); err != nil || !strings.Contains(got[len(got)-1], x.sent) {
+			t.Fatalf("%s %s: %v, sent %s", x.tool, x.args, err, got[len(got)-1])
+		}
+	}
+	n := len(got)
+	if _, err := s.call("team_reply", json.RawMessage(`{"question_id":1,"to_operator":true,"answer":"asked"}`)); err == nil || len(got) != n {
+		t.Fatalf("an answer with to_operator was sent: %v", err)
+	}
+	old = true
+	for tool, args := range map[string]string{"team_reply": `{"question_id":1,"to_operator":true}`, "team_announce": `{"text":"x","initiator":"operator"}`} {
+		if _, err := s.call(tool, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "older than this client") {
+			t.Fatalf("%s: %v", tool, err)
+		}
+	}
+}

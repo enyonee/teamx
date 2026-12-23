@@ -33,15 +33,16 @@ original response is replayed; the same id with other content is `409`).
 | `GET /v1/search?q=&repo=&limit=` | full-text search over decisions/findings/lessons and session summaries, all repositories unless `repo` is given |
 | `POST /v1/precheck` | files about to be edited → teammates' live sessions that changed them recently |
 | `POST /v1/ask` | ask a teammate: stored-context answer now, live answer later; optional `kind`, `initiator` |
-| `POST /v1/reply` | answer a question, or add an answer; optional `agreed`, `initiator` |
+| `POST /v1/reply` | answer a question, or add an answer; optional `agreed`, `initiator`; `to_operator` without an answer |
+| `POST /v1/announce` | one message for information to the whole team (`initiator` must be `operator`) → whom it reached |
 | `POST /v1/remember` | record a decision / finding / lesson |
-| `GET /v1/inbox?user=` | questions to and from a person |
+| `GET /v1/inbox?user=` | questions to and from a person, the latest 20 each way; `&view=open` only what is open, cut short; `&id=N` one message in full |
 | `GET /v1/ws` | WebSocket: news of the inbox or the feed as it commits (`teamx inbox --follow`, `teamx watch`) |
 | `GET /v1/feed?repo=&since_id=&limit=` | events after a cursor; `?tail=N` the newest N |
 | `GET /v1/handoff?repo=&task=` | latest handoffs of a task (every repository when `repo` is empty) |
 | `GET /v1/standup?since=24h&repo=&user=` | per person: sessions, decisions, questions in the window (up to 30 d) |
 | `GET /v1/stats?since=7d&user=` | counts behind `teamx stats` (up to 30 d) |
 
-Questions expire after `--question-ttl` (default 24 h) and the asker sees `queued_expired`;
+Questions expire after `--question-ttl` (default 24 h; 7 days once passed to the operator) and the asker sees `queued_expired`;
 a late answer is still delivered. Chains of questions asked while answering questions are
 capped by `--max-hops` (default 4), the messages of one thread by `--thread-limit` (default 10). An identical open question is not asked twice.

@@ -57,6 +57,7 @@ func (x *cli) stats(args []string) error {
 	fmt.Fprintf(x.out, "  fully autonomous (agent asked, agent answered): %d\n", out.Autonomous)
 	fmt.Fprintf(x.out, "  proposals agreed: %d\n", out.Agreed)
 	fmt.Fprintf(x.out, "  median time to the first answer: %s\n", median)
-	fmt.Fprintf(x.out, "  unanswered (without messages for information): %d, still open %d\n", out.Unanswered, out.StillOpen)
+	fmt.Fprintf(x.out, "  unanswered (without messages for information): %d, still open %d, of those passed to an operator %d\n", out.Unanswered,
+		out.StillOpen, out.WithOperator)
 	return nil
 }

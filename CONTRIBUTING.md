@@ -18,7 +18,7 @@ values when you try a local build, so that it does not write into your team's se
   `TEAMX_TEST_DATABASE_URL` set. Without it the database tests are skipped.
 - A change in behavior comes with a test.
 - Documentation follows the code: [docs/](docs/README.md), the README when the first steps change, and
-  a line in [CHANGELOG.md](CHANGELOG.md).
+  a line in [CHANGELOG.md](CHANGELOG.md) under "Unreleased".
 - Examples use made-up names, repositories and addresses.
 
 ## Things to keep

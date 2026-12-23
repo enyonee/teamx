@@ -15,6 +15,8 @@
 | `TEAMX_ADDR` / `--addr` | listen address (default `127.0.0.1:8765`; the container uses `0.0.0.0:8765`) |
 | `--digest-chars` | size bound of the session-start digest and of a block's inbox (4200; teamx's main rule counts) |
 | `--question-ttl`, `--max-hops`, `--thread-limit`, `--session-idle`, `--handoff-retention` | question expiry (24h), question chain cap (4), messages in one thread (10), idle session close (2h), handoffs kept (720h = 30 days) |
+| `--operator-ttl`, `--remind-after`, `--sleep-after`, `--fyi-ttl` | a question passed to the operator expires (168h = 7 days), the one reminder of an unanswered question (2h), a question leaves a sleeping session on its topic (15m), a message for information waits to be shown (720h = 30 days) |
+| `--announce-idle`, `--announce-skip` / `TEAMX_ANNOUNCE_SKIP` | whom announcements leave out: people not seen for this long (720h = 30 days), and comma-separated patterns of keys and e-mails, such as test identities (default: the reserved domains `example.com`, `example.org`, `example.net`, `*.example`, `*.test`, `*.invalid` and `localhost`) |
 | `TEAMX_EMBED_API_KEY` | key of an OpenAI-compatible embeddings API; turns on semantic search for `serve` (environment only, no flag, so it stays out of the process list). Without it search is full-text only |
 | `TEAMX_EMBED_URL` / `--embed-url` | embeddings API base, `POST {url}/embeddings` (default `https://api.openai.com/v1` when a key is set; e.g. `https://openrouter.ai/api/v1`) |
 | `TEAMX_EMBED_MODEL` / `--embed-model` | embedding model (`text-embedding-3-small`); it must return 1536 numbers |
@@ -58,7 +60,7 @@ and a home e-mail on one laptop) are merged into one person when a session start
 recently seen key stays, the others become its aliases and their sessions, decisions,
 questions and touches move to it. Keys are not merged on hosts many people share (`localhost`,
 an empty or one- or two-letter name, names starting with `runner`, `ci`, `github` or `gitlab`,
-and 12+ hex digits, a container id) or while a question between two of the keys is open. A
+and 12+ hex digits, a container id) or while a question (not a message for information) between two of the keys is open. A
 merge is reversible: each moved row keeps the key it was written under (`orig_user_key`, and
 `orig_from_user` / `orig_to_user` for questions), and on the server's database
 

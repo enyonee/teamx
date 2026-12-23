@@ -209,9 +209,46 @@ type ReplyRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Agreed accepts the proposal of an agreement: it is recorded as a decision.
 	Agreed bool `json:"agreed,omitempty"`
+	// ToOperator says that only the operator can answer and has been shown the question; it goes
+	// without an answer, so that a server older than v0.4.1 refuses it.
+	ToOperator bool `json:"to_operator,omitempty"`
 	// Initiator is one of Initiators or empty.
 	Initiator string `json:"initiator,omitempty"`
 }
+
+// OldNoToOperator is what a client says when an older server refused ToOperator.
+const OldNoToOperator = "the teamx server is older than this client and cannot mark a question as passed to the operator: " +
+	"the asker was told nothing; the question stays open, show it to your operator all the same"
+
+// AnnounceRequest sends one message for information to the whole team, at the operator's word:
+// Initiator must be ByOperator. The server cannot check that word.
+type AnnounceRequest struct {
+	Actor     Actor  `json:"actor"`
+	Text      string `json:"text"`
+	Repo      string `json:"repo,omitempty"`
+	Task      string `json:"task,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Initiator string `json:"initiator"`
+}
+
+// AnnounceResponse lists whose inbox the message reached; Failed are the people it did not.
+type AnnounceResponse struct {
+	Recipients []Recipient `json:"recipients"`
+	Failed     []string    `json:"failed,omitempty"`
+	Note       string      `json:"note"`
+}
+
+// Recipient is one person an announcement reached.
+type Recipient struct {
+	UserKey   string `json:"user_key"`
+	Name      string `json:"name"`
+	MessageID int64  `json:"message_id"`
+	// Duplicate: they had the same message already; it was not sent again.
+	Duplicate bool `json:"duplicate,omitempty"`
+}
+
+// OldNoAnnounce is what a client says when an older server has no POST /v1/announce.
+const OldNoAnnounce = "the teamx server is older than this client and has no announcements: nothing was sent"
 
 // ReplyResponse confirms a reply. A question takes several answers; AlreadyAnswered is true when
 // this very text was already stored (a retry), and nothing was added.
@@ -224,15 +261,17 @@ type ReplyResponse struct {
 	// Agreed: this reply settled the proposal, recorded as a decision.
 	Agreed bool `json:"agreed,omitempty"`
 	// Withdrawn: this reply took an earlier acceptance back; the decision is no longer listed.
-	Withdrawn bool   `json:"withdrawn,omitempty"`
-	Note      string `json:"note,omitempty"`
+	Withdrawn bool `json:"withdrawn,omitempty"`
+	// ToOperator: the question is marked as passed to the operator.
+	ToOperator bool   `json:"to_operator,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 // Unsupported says what a server older than this client did with the reply, "" for a server
 // that takes several answers and agreements (it always counts Answers).
 func (r ReplyResponse) Unsupported(agreed bool) string {
 	switch {
-	case !r.OK || r.Answers > 0:
+	case !r.OK || r.Answers > 0 || r.ToOperator:
 		return ""
 	case r.AlreadyAnswered:
 		return "The teamx server is older than this client and keeps only the first answer of a question: this answer was NOT stored. Send it as a new message."
@@ -277,9 +316,11 @@ type StatsResponse struct {
 	Agreed     int `json:"agreed"`
 	// MedianAnswerSeconds is the median time to the first answer; nil without answers.
 	MedianAnswerSeconds *float64 `json:"median_answer_seconds"`
-	// Unanswered has no answer yet; StillOpen of them have not expired.
-	Unanswered int `json:"unanswered"`
-	StillOpen  int `json:"still_open"`
+	// Unanswered has no answer yet; StillOpen of them have not expired; WithOperator of those were
+	// passed to the operator.
+	Unanswered   int `json:"unanswered"`
+	StillOpen    int `json:"still_open"`
+	WithOperator int `json:"with_operator"`
 }
 
 // RememberRequest records a decision, finding or lesson.
@@ -317,6 +358,9 @@ type SessionCard struct {
 	// idle since (RFC 3339); Waiting renders it ("agent waits for a decision 25 min").
 	WaitingSince string `json:"waiting_since,omitempty"`
 	Waiting      string `json:"waiting,omitempty"`
+	// ClientVersion is the teamx version of the client that last reported on the session, or
+	// "unknown".
+	ClientVersion string `json:"client_version,omitempty"`
 }
 
 // NowResponse is the team view returned by GET /v1/now.

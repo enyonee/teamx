@@ -66,7 +66,9 @@ func operatorMark(on bool) string {
 
 // followEvent is one line of the follow stream: a new question to me or a new answer to mine.
 type followEvent struct {
-	key   string // "q<id>" for a question to me, "a<id>" for an answer to my question
+	// "q<id>" for a question to me, "a<id>" for an answer to my question, "h<id>" for my question
+	// passed to the operator
+	key   string
 	id    int64
 	ts    time.Time
 	line  string
@@ -74,6 +76,7 @@ type followEvent struct {
 	text  string
 	// question: a question to me (the reply rule applies), not an answer to mine
 	question bool
+	pending  bool // to me, and no session has shown it yet
 	// session: the agent session the item wakes (the question's addressee session, the asking
 	// session of an answer); its quiet mode turns the desktop notification off
 	session string
@@ -88,7 +91,7 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 			continue
 		}
 		if it.Kind == api.KindFYI {
-			evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, session: it.TargetSession,
+			evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, pending: it.Status == "pending", session: it.TargetSession,
 				line: fmt.Sprintf("%s message for your information from %s %s: %s   (no answer needed)",
 					followPrefix, followText(it.From, 120), followData, followText(it.Question, followClip)) +
 					commandWarning(guard.HasCommand(it.Question)),
@@ -100,7 +103,7 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 		if it.Kind == api.KindAgreement {
 			what, agreed = "proposal", "; --agreed to accept"
 		}
-		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true, session: it.TargetSession,
+		evs = append(evs, followEvent{key: fmt.Sprintf("q%d", it.ID), id: it.ID, ts: it.TS, question: true, pending: it.Status == "pending", session: it.TargetSession,
 			line: fmt.Sprintf("%s %s #%d to you from %s %s: %s   (answer: teamx reply %d <answer>%s)",
 				followPrefix, what, it.ID, followText(it.From, 120), followData, followText(it.Question, followClip), it.ID, agreed) +
 				commandWarning(it.HasCommand || guard.HasCommand(it.Question)),
@@ -109,6 +112,13 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 	}
 	for _, it := range in["from_me"] {
 		if it.Answer == nil {
+			if it.ToOperatorAt != nil && it.Status == "delivered" {
+				evs = append(evs, followEvent{key: fmt.Sprintf("h%d", it.ID), id: it.ID, ts: *it.ToOperatorAt, session: it.FromSession,
+					line: fmt.Sprintf("%s the agent of %s passed your question #%d to its operator; no answer yet   (question: «%s»)",
+						followPrefix, followText(it.To, 120), it.ID, followText(it.Question, 80)),
+					title: "teamx: вопрос передан оператору, " + followText(it.To, 60),
+					text:  followText(it.Question, notifyTextRunes)})
+			}
 			continue
 		}
 		ts := it.TS
@@ -120,7 +130,7 @@ func followEvents(in map[string][]core.InboxItem) []followEvent {
 			answers = []api.Answer{{Text: *it.Answer}}
 		}
 		for i, a := range answers {
-			key := fmt.Sprintf("a%d", it.ID) // the key of older clients, whose state file is read too
+			key := fmt.Sprintf("a%d", it.ID) // the key of older clients
 			if i > 0 {
 				key = fmt.Sprintf("a%d.%d", it.ID, i+1)
 			}
@@ -191,7 +201,9 @@ const onceFresh = 10 * time.Minute
 // answer to my question, until ctx ends. It reads GET /v1/inbox only, which marks nothing
 // delivered: the questions still appear in the next teamx block of the agent's hooks.
 //
-// What is in the inbox at the first successful read is the baseline and is not printed. A
+// What is in the inbox at the first successful read is the baseline and is not printed, except,
+// for an agent session, questions to it that no session has shown yet: the server keeps them
+// with the session from then on (prints=1). A
 // network failure never stops the loop: one warning line, then at most one more per warnEvery
 // while the server stays unreachable.
 //
@@ -228,8 +240,10 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 	// session (the server picks one session of the person per question) and the answers to the
 	// questions it asked; the desktop notifier and a person's own follow see everything
 	q := url.Values{"user": {me.Key()}}
-	if o.session != "" && o.pidFile == "" {
+	bySession := o.session != "" && o.pidFile == ""
+	if bySession {
 		q.Set("session", o.session)
+		q.Set("prints", "1")
 	}
 	path := "/v1/inbox?" + q.Encode()
 	warnw := x.out
@@ -239,7 +253,9 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 	state := ""
 	if o.once && o.stateDir != "" {
 		sum := sha256.Sum256([]byte(me.Key() + "\x00" + x.c.URL + "\x00" + o.session))
-		state = filepath.Join(o.stateDir, "inbox-follow-"+hex.EncodeToString(sum[:8])+".json")
+		// "follow2": v0.4.0 kept a waiting question as seen without printing it, so its
+		// state file must not be taken over after an update
+		state = filepath.Join(o.stateDir, "inbox-follow2-"+hex.EncodeToString(sum[:8])+".json")
 	}
 	seen := map[string]bool{}
 	baseline := false
@@ -291,7 +307,7 @@ func (x *cli) followInbox(ctx context.Context, o followOpts) error {
 			}
 			downSince, warned = time.Time{}, time.Time{}
 			for _, ev := range followEvents(in) {
-				if baseline && !seen[ev.key] {
+				if (baseline || bySession && ev.pending) && !seen[ev.key] {
 					fmt.Fprintln(x.out, ev.line)
 					if ev.question {
 						questions++

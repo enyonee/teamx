@@ -24,7 +24,7 @@ func runPrivate(a adapter.Adapter, native string, ev *api.Event, why string, std
 		return nil
 	}
 	resp := api.EventResponse{Notice: "teamx: private session (" + why + "): nothing about it is sent to the team; " +
-		"team_now, team_search and team_inbox work, team_ask, team_reply and team_remember are off"}
+		"team_now, team_search and team_inbox work, team_ask, team_reply, team_announce and team_remember are off"}
 	if left := downLeft(c.URL); left == 0 {
 		if body := privateBlock(c, ev); body != "" {
 			resp.Context = frame(body, Quiet(ev.SessionID), ev.SessionID)

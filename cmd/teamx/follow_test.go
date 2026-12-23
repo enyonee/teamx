@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -290,7 +292,7 @@ func TestInboxFollowDoesNotClaim(t *testing.T) {
 // that brings news, and a restart soon after still prints what arrived in between.
 func TestInboxFollowOnce(t *testing.T) {
 	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{
-		"to_me": {q(1, "bob@example.com", "alice@example.com", "old", "pending", nil)},
+		"to_me": {q(1, "bob@example.com", "alice@example.com", "old", "delivered", nil)},
 	}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
@@ -356,7 +358,7 @@ func TestInboxFollowOnce(t *testing.T) {
 	}
 	// the state belongs to one session: another session starts from its own baseline
 	f.set(func(s map[string][]core.InboxItem) {
-		s["to_me"] = append([]core.InboxItem{q(6, "bob@example.com", "alice@example.com", "D", "pending", nil)}, s["to_me"]...)
+		s["to_me"] = []core.InboxItem{q(6, "bob@example.com", "alice@example.com", "D", "delivered", nil)}
 	})
 	o2 := o
 	o2.session = "s2"
@@ -379,11 +381,69 @@ func TestInboxFollowOnce(t *testing.T) {
 	var out3 syncBuf
 	x.out = &out3
 	f.set(func(s map[string][]core.InboxItem) {
-		s["to_me"] = append([]core.InboxItem{q(5, "bob@example.com", "alice@example.com", "C", "pending", nil)}, s["to_me"]...)
+		s["to_me"] = append([]core.InboxItem{q(5, "bob@example.com", "alice@example.com", "C", "delivered", nil)}, s["to_me"]...)
 	})
 	_ = x.followInbox(ctx, o)
 	if out3.String() != "" {
 		t.Fatalf("stale state must not replay: %q", out3.String())
+	}
+}
+
+// A question that waited in the session before its follower first started is printed at once: the
+// server keeps it with the session from then on. A person's own follow starts silently.
+func TestInboxFollowPrintsWaiting(t *testing.T) {
+	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{"to_me": {
+		q(2, "bob@example.com", "alice@example.com", "waits", "pending", nil),
+		q(1, "bob@example.com", "alice@example.com", "shown", "delivered", nil)}}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("TEAMX_USER_EMAIL", "alice@example.com")
+	t.Setenv("TEAMX_CONFIG", "")
+	for session, want := range map[string]string{"s1": "question #2 to you", "": ""} {
+		var out, errw syncBuf
+		x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &errw, now: time.Now}
+		fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := x.followInbox(fctx, followOpts{interval: 10 * time.Millisecond, once: true, session: session, stateDir: t.TempDir()})
+		cancel()
+		if got := out.String(); err != nil || !strings.Contains(got, want) || strings.Contains(got, "#1 ") || (want == "") != (got == "") {
+			t.Fatalf("session %q: %q %v", session, got, err)
+		}
+	}
+}
+
+// v0.4.0 recorded a waiting question in its state file without printing it: right after an
+// update that file must not hide the question.
+func TestInboxFollowIgnoresOldState(t *testing.T) {
+	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{"to_me": {
+		q(2, "bob@example.com", "alice@example.com", "waits", "pending", nil)}}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("TEAMX_USER_EMAIL", "alice@example.com")
+	t.Setenv("TEAMX_CONFIG", "")
+	var out, errw syncBuf
+	x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &errw, now: time.Now}
+	dir := t.TempDir()
+	sum := sha256.Sum256([]byte(x.actor().Key() + "\x00" + srv.URL + "\x00s1"))
+	saveFollowState(filepath.Join(dir, "inbox-follow-"+hex.EncodeToString(sum[:8])+".json"), map[string]bool{"q2": true})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := x.followInbox(ctx, followOpts{interval: 10 * time.Millisecond, once: true, session: "s1", stateDir: dir})
+	if got := out.String(); err != nil || !strings.Contains(got, "question #2 to you") {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+// My question passed to the operator is news once, and no answer; the answer comes on its own.
+func TestFollowToOperator(t *testing.T) {
+	at, answer := time.Now(), "yes"
+	it := core.InboxItem{ID: 3, To: "alice@example.com", Question: "drop it?", Status: "delivered", ToOperatorAt: &at, FromSession: "b1"}
+	evs := followEvents(map[string][]core.InboxItem{"from_me": {it}})
+	if len(evs) != 1 || evs[0].key != "h3" || evs[0].question || !strings.Contains(evs[0].line, "no answer yet") {
+		t.Fatalf("%+v", evs)
+	}
+	it.Status, it.Answer = "answered", &answer
+	if evs = followEvents(map[string][]core.InboxItem{"from_me": {it}}); len(evs) != 1 || evs[0].key != "a3" {
+		t.Fatalf("%+v", evs)
 	}
 }
 
@@ -432,7 +492,8 @@ func TestInboxFollowWakesOneSession(t *testing.T) {
 	defer cancel1()
 	out2, done2, cancel2 := follow("Alice", "alice@example.com", "A2")
 	defer cancel2()
-	e.as(t, "Bob", "bob@example.com") // asks from B1
+	e.as(t, "Bob", "bob@example.com") // asks from B1, about nothing one of Alice's sessions is closer to
+	t.Setenv("TEAMX_TASK", "main")
 	if _, err := e.run(t, "ask", "alice", "is T-9 merged?", "--session", "B1"); err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +540,7 @@ func TestInboxFollowWakesOneSession(t *testing.T) {
 	}
 	// a person's own inbox (no session) lists everything, as before
 	e.as(t, "Alice", "alice@example.com")
-	got, err := e.run(t, "inbox")
+	got, err := e.run(t, "inbox", "--all")
 	if err != nil || !strings.Contains(got, "is T-9 merged?") {
 		t.Fatalf("inbox: %q %v", got, err)
 	}

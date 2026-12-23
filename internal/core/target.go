@@ -3,29 +3,35 @@ package core
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// Which session a question or an answer reaches (v0.3.6).
+// Which session a question or an answer reaches (v0.3.6, by topic since v0.4.1).
 //
-// A question to a person is addressed to one of their sessions: the one where the person last
-// sent a message (sessions.last_prompt_at, set by a prompt the person typed; not by a wake-up
-// notification or a scheduled run). Only that session's inbox follower wakes on it and only its
-// teamx block shows it; the person's other sessions neither show it nor wake. A session can take
-// a question while it is open (not closed by its agent; one closed by Sweep for an idle operator
-// counts while its inbox follower still polls) and is not a scheduled run (kind cron). With no
-// such session the question has no addressee and nothing shows it until one opens.
+// A question to a person is addressed to one of their sessions. Only that session's inbox
+// follower wakes on it and only its teamx block shows it. A session can take a question while it
+// is open (not closed by its agent; one closed by Sweep for an idle operator counts while its
+// inbox follower still polls) and is not a scheduled run (kind cron); a private session is
+// closed for the server. In this order:
 //
-// A follow-up (a question with a parent) belongs to a conversation: it goes to the person's
-// session that took part in the parent question, as the asking or the asked one, while that
-// session can take it; else the rule above applies.
+//  1. a follow-up (a question with a parent) goes to the session that took part in the parent
+//     question, as the asking or the asked one;
+//  2. the session closest to the topic (topic.go): the card, merge request or branch the question
+//     names or the asking session works on, or earlier messages about it; then the repository;
+//  3. the session where the person last sent a message (sessions.last_prompt_at, set by a prompt
+//     the person typed; not by a wake-up notification or a scheduled run).
 //
-// An addressee that closes before the question was delivered is replaced by the open session
-// with the next latest prompt (retarget); a delivered question stays where it was shown.
+// With no open session the question has no addressee and nothing shows it until one opens. An
+// addressee that closes before the question was shown is replaced by the same rules (retarget).
+// One chosen by 1 or 2 that sleeps (neither showed the question nor got it through its inbox
+// follower within Config.SleepAfter) hands it over once to the session of rule 3, which is told
+// which session was closer. A question that was shown stays where it was shown.
 //
 // An answer reaches only the session that asked (inbox.from_session, which the MCP server and
 // the CLI name). There is no other delivery: when the asking session is unknown (an older
@@ -53,8 +59,8 @@ func targetTask(t string) string {
 	return t
 }
 
-// pickSession returns the session of user a question goes to ("": none can take it).
-func (s *Service) pickSession(ctx context.Context, q db, user string) (string, error) {
+// lastUsed returns the first open session of user in sessionOrder ("": none).
+func (s *Service) lastUsed(ctx context.Context, q db, user string) (string, error) {
 	var id string
 	err := q.QueryRow(ctx, `SELECT s.id FROM sessions s WHERE `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 1`,
 		user, s.now().Add(-liveWindow)).Scan(&id)
@@ -62,6 +68,46 @@ func (s *Service) pickSession(ctx context.Context, q db, user string) (string, e
 		return "", nil
 	}
 	return id, err
+}
+
+// candidates lists the open sessions of user in sessionOrder with what they are about. It reads
+// their earlier messages, so it is called only to choose an addressee anew, not on every request.
+func (s *Service) candidates(ctx context.Context, q db, user string) ([]candidate, error) {
+	rows, err := q.Query(ctx, `SELECT s.id, s.repo, s.task, concat_ws(E'\n', s.goal, s.plan, s.progress) FROM sessions s
+		WHERE `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 50`, user, s.now().Add(-liveWindow))
+	if err != nil {
+		return nil, err
+	}
+	cs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		var text string
+		err := r.Scan(&c.id, &c.repo, &c.branch, &text)
+		c.work = append(branchTopics(c.branch), textTopics(text, c.repo)...)
+		return c, err
+	})
+	if err != nil || len(cs) < 2 { // nothing to choose between
+		return cs, err
+	}
+	at := map[string]int{}
+	for i, c := range cs {
+		at[c.id] = i
+	}
+	// a question merely addressed to a session says nothing about it: an answered one does
+	var sid, repo, branch, text string
+	rows, err = q.Query(ctx, `SELECT sid, repo, task, left(question, 4000) || E'\n' || left(COALESCE(answer, ''), 4000) FROM (SELECT * FROM (
+		  SELECT id, from_session AS sid, repo, task, question, answer FROM inbox WHERE from_user=$1 AND from_session = ANY($2)
+		  UNION ALL
+		  SELECT id, target_session, repo, task, question, answer FROM inbox WHERE to_user=$1 AND target_session = ANY($2)
+		    AND answer IS NOT NULL) a ORDER BY id DESC LIMIT 200) m`, user, slices.Collect(maps.Keys(at)))
+	if err != nil {
+		return nil, err
+	}
+	_, err = pgx.ForEachRow(rows, []any{&sid, &repo, &branch, &text}, func() error {
+		c := &cs[at[sid]]
+		c.talked = append(append(c.talked, branchTopics(branch)...), textTopics(text, repo)...)
+		return nil
+	})
+	return cs, err
 }
 
 // threadSession returns the session of user that took part in question parent, as the asking or
@@ -111,16 +157,71 @@ func (s *Service) followPoll(ctx context.Context, q db, user, session string) er
 	return err
 }
 
-// retarget addresses user's questions not delivered yet that have no addressee or one that can
-// no longer take them to the open session with the latest prompt (see above). It writes only
-// what changes.
-func (s *Service) retarget(ctx context.Context, q db, user string) error {
+// retarget addresses user's questions not shown yet that have no addressee or one that can no
+// longer take them, and hands those of a sleeping addressee over (see above). awake is the session
+// that makes the request: it does not sleep. It writes only what changes, and only while the
+// question is still where it was read, so a question being shown at the same moment stays.
+func (s *Service) retarget(ctx context.Context, q db, user, awake string) error {
 	now := s.now()
-	_, err := q.Exec(ctx, `WITH c AS (
-		SELECT i.id, (SELECT s.id FROM sessions s WHERE `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 1) AS sid
-		FROM inbox i WHERE i.to_user=$1 AND i.status='pending' AND i.expires_at > $3
-		  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=i.target_session AND `+sessionOpen+`))
-		UPDATE inbox SET target_session=c.sid FROM c WHERE inbox.id=c.id AND inbox.target_session IS DISTINCT FROM c.sid`,
-		user, now.Add(-liveWindow), now)
+	rows, err := q.Query(ctx, `SELECT * FROM (SELECT i.id, COALESCE(i.target_session, '') AS target, i.question, i.repo, i.task,
+		  COALESCE((SELECT f.goal FROM sessions f WHERE f.id=i.from_session), '') AS goal,
+		  EXISTS (SELECT 1 FROM sessions s WHERE s.id=i.target_session AND `+sessionOpen+`) AS open,
+		  i.topic_session=i.target_session AND i.woken_at IS NULL AND i.target_session<>$4
+		    AND COALESCE(i.routed_at, i.ts) < now() - make_interval(secs => $5) AS sleeps
+		FROM inbox i WHERE i.to_user=$1 AND i.status='pending' AND i.expires_at > $3) x WHERE NOT open OR sleeps`,
+		user, now.Add(-liveWindow), now, awake, s.cfg.SleepAfter.Seconds())
+	if err != nil {
+		return err
+	}
+	type item struct {
+		id     int64
+		target string
+		topic  topic
+		open   bool
+	}
+	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (item, error) {
+		var x item
+		var question, repo, task, goal string
+		var sleeps *bool
+		err := r.Scan(&x.id, &x.target, &question, &repo, &task, &goal, &x.open, &sleeps)
+		x.topic = newTopic(question, repo, task, goal)
+		return x, err
+	})
+	if err != nil || len(items) == 0 {
+		return err
+	}
+	last, err := s.lastUsed(ctx, q, user)
+	if err != nil {
+		return err
+	}
+	var cs []candidate
+	if last != "" && slices.ContainsFunc(items, func(x item) bool { return !x.open }) {
+		if cs, err = s.candidates(ctx, q, user); err != nil {
+			return err
+		}
+	}
+	for _, x := range items {
+		if x.open {
+			if last != "" && last != x.target {
+				_, err = q.Exec(ctx, `UPDATE inbox SET target_session=$2, routed_at=now()
+					WHERE id=$1 AND status='pending' AND target_session=$3 AND woken_at IS NULL`, x.id, last, x.target)
+			}
+		} else if to, onTopic := x.topic.closest(cs); to != x.target {
+			_, err = q.Exec(ctx, `UPDATE inbox SET target_session=NULLIF($2, ''), topic_session=CASE WHEN $4 THEN $2 END,
+				routed_at=now(), woken_at=NULL
+				WHERE id=$1 AND status='pending' AND COALESCE(target_session, '')=$3`, x.id, to, x.target, onTopic)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Woken records that the inbox follower of a session gets its open questions now (id: one of
+// them, 0: all) and prints them, so that they stay with it (see retarget).
+func (s *Service) Woken(ctx context.Context, session string, id int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE inbox SET woken_at=now() WHERE target_session=$1 AND ($2::bigint=0 OR id=$2)
+		AND status='pending' AND woken_at IS NULL`, session, id)
 	return err
 }

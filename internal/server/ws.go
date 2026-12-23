@@ -18,11 +18,11 @@ import (
 	"github.com/enyonee/teamx/internal/core"
 )
 
-// GET /v1/ws?user=&session=&topics=inbox,feed&repo=&last_id=
+// GET /v1/ws?user=&session=&prints=&topics=inbox,feed&repo=&last_id=
 //
 // A WebSocket that pushes what an inbox follower or a feed watcher would poll for:
 //
-//   - topic inbox (needs user; session as in GET /v1/inbox): first a snapshot frame with what
+//   - topic inbox (needs user; session and prints as in GET /v1/inbox): first a snapshot frame with what
 //     GET /v1/inbox lists, then one frame per changed item (a new question, its answer, a new
 //     addressee). After a reconnect the snapshot is the catch-up.
 //   - topic feed (repo optional): with last_id, first the events after it (as GET /v1/feed
@@ -54,10 +54,13 @@ func envInt(name string, def int) int {
 type wsSub struct {
 	user, session, repo string
 	inbox, feed         bool
-	send                chan wsMsg
-	resync              chan struct{}
-	slow                chan struct{}
-	slowOnce            sync.Once
+	prints              bool // the follower prints what the first snapshot lists (core.InboxFollowed)
+	// silent: without prints, the items of the first snapshot (nil until it is read; under hub.mu)
+	silent   map[int64]bool
+	send     chan wsMsg
+	resync   chan struct{}
+	slow     chan struct{}
+	slowOnce sync.Once
 }
 
 // wsMsg is a frame ready to write; feedID: the last feed event in it (0: none).
@@ -89,6 +92,9 @@ type hub struct {
 	svc   *core.Service
 	log   *slog.Logger
 	conns atomic.Int64
+	// wsSendQueue and wsWriteWait as they were when the hub was made
+	sendQueue int
+	writeWait time.Duration
 
 	mu       sync.Mutex
 	subs     map[*wsSub]struct{}
@@ -102,7 +108,7 @@ type hub struct {
 }
 
 func newHub(svc *core.Service, log *slog.Logger) *hub {
-	return &hub{svc: svc, log: log, subs: map[*wsSub]struct{}{}, byUser: map[string]map[*wsSub]struct{}{},
+	return &hub{svc: svc, log: log, sendQueue: wsSendQueue, writeWait: wsWriteWait, subs: map[*wsSub]struct{}{}, byUser: map[string]map[*wsSub]struct{}{},
 		feeds: map[*wsSub]struct{}{}, ready: make(chan struct{})}
 }
 
@@ -238,8 +244,9 @@ func (h *hub) dispatch(ctx context.Context, notes <-chan core.PushNote) {
 }
 
 type wsTarget struct {
-	s    *wsSub
-	toMe bool
+	s      *wsSub
+	toMe   bool
+	prints bool // the follower prints this item: the question stays with its session
 }
 
 func (h *hub) deliver(ctx context.Context, n core.PushNote) {
@@ -249,12 +256,12 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 		var ts []wsTarget
 		for s := range h.byUser[n.To] {
 			if s.session == "" || s.session == n.Target {
-				ts = append(ts, wsTarget{s, true})
+				ts = append(ts, wsTarget{s, true, s.prints || s.silent != nil && !s.silent[n.ID]})
 			}
 		}
 		for s := range h.byUser[n.From] {
 			if s.session == "" || s.session == n.FromSession {
-				ts = append(ts, wsTarget{s, false})
+				ts = append(ts, wsTarget{s, false, false})
 			}
 		}
 		h.mu.Unlock()
@@ -262,7 +269,18 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 			return
 		}
 		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		it, err := h.svc.InboxItemByID(qctx, n.ID)
+		// a question a follower gets stays with its session: recorded before the row is read, so
+		// one that has just gone on to another session is not sent to this one as well
+		var err error
+		for _, t := range ts {
+			if t.prints && t.s.session != "" && err == nil {
+				err = h.svc.Woken(qctx, t.s.session, n.ID)
+			}
+		}
+		var it core.InboxItem
+		if err == nil {
+			it, err = h.svc.InboxItemByID(qctx, n.ID)
+		}
 		cancel()
 		if err != nil {
 			h.log.Warn("push: inbox item unreadable", "id", n.ID, "err", err)
@@ -275,6 +293,9 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 		toMe, _ := json.Marshal(core.PushFrame{Type: "inbox", ToMe: one})
 		fromMe, _ := json.Marshal(core.PushFrame{Type: "inbox", FromMe: one})
 		for _, t := range ts {
+			if t.toMe && (it.ToOperatorAt != nil || t.s.session != "" && t.s.session != it.TargetSession) {
+				continue // passed to the operator: nothing to wake up for
+			}
 			if t.toMe {
 				t.s.enqueue(wsMsg{b: toMe})
 			} else {
@@ -320,9 +341,9 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	if !topics["inbox"] && !topics["feed"] {
 		topics["inbox"] = true
 	}
-	sub := &wsSub{session: strings.TrimSpace(q.Get("session")), repo: q.Get("repo"),
+	sub := &wsSub{session: strings.TrimSpace(q.Get("session")), repo: q.Get("repo"), prints: q.Get("prints") == "1",
 		inbox: topics["inbox"], feed: topics["feed"],
-		send: make(chan wsMsg, wsSendQueue), resync: make(chan struct{}, 1), slow: make(chan struct{})}
+		send: make(chan wsMsg, h.sendQueue), resync: make(chan struct{}, 1), slow: make(chan struct{})}
 	lastID := int64(-1)
 	if v := q.Get("last_id"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
@@ -374,7 +395,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	write := func(b []byte) bool {
-		wctx, cancel := context.WithTimeout(ctx, wsWriteWait)
+		wctx, cancel := context.WithTimeout(ctx, h.writeWait)
 		defer cancel()
 		return c.Write(wctx, websocket.MessageText, b) == nil
 	}
@@ -383,7 +404,11 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		if sub.inbox {
 			// what GET /v1/inbox lists; it also records the follower's poll
-			box, err := h.svc.InboxFor(qctx, sub.user, sub.session)
+			list := h.svc.InboxFor
+			if sub.prints {
+				list = h.svc.InboxFollowed
+			}
+			box, err := list(qctx, sub.user, sub.session)
 			if err != nil {
 				if st := core.StatusOf(err); st < 500 {
 					c.Close(websocket.StatusPolicyViolation, err.Error())
@@ -392,43 +417,31 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 				}
 				return false
 			}
+			h.mu.Lock()
+			if sub.silent == nil {
+				sub.silent = map[int64]bool{}
+				for _, it := range box["to_me"] {
+					sub.silent[it.ID] = true
+				}
+			}
+			h.mu.Unlock()
 			b, _ := json.Marshal(core.PushFrame{Type: "inbox", Snapshot: true, ToMe: box["to_me"], FromMe: box["from_me"]})
 			if !write(b) {
 				return false
 			}
 		}
 		if sub.feed && lastID >= 0 {
-			for range 20 {
-				evs, err := h.svc.Feed(qctx, sub.repo, lastID, 500)
-				if err != nil {
-					h.log.Warn("push: feed catch-up failed", "err", err)
-					return false
-				}
-				if len(evs) == 0 {
-					break
-				}
-				b, _ := json.Marshal(core.PushFrame{Type: "feed", Events: evs})
-				if !write(b) {
-					return false
-				}
-				lastID = evs[len(evs)-1].ID
-				if len(evs) < 500 {
-					break
-				}
-			}
 			// events that committed while an older transaction elsewhere still runs are not
-			// listed yet, and their notifications came before this subscription: wait for them
-			for wait := 0; wait < 100; wait++ {
+			// listed yet, and their notifications came before this subscription: wait for them.
+			// Hidden is asked before the read: asked after it, an event that becomes visible in
+			// between would be neither read nor waited for. Out of time, the connection closes and
+			// the client comes back with its last_id; giving up here would lose the event.
+			for {
 				hidden, err := h.svc.FeedHidden(qctx, sub.repo, lastID)
-				if err != nil || !hidden {
-					break
+				var evs []core.FeedItem
+				if err == nil {
+					evs, err = h.svc.Feed(qctx, sub.repo, lastID, 500)
 				}
-				select {
-				case <-qctx.Done():
-					return false
-				case <-time.After(50 * time.Millisecond):
-				}
-				evs, err := h.svc.Feed(qctx, sub.repo, lastID, 500)
 				if err != nil {
 					h.log.Warn("push: feed catch-up failed", "err", err)
 					return false
@@ -439,6 +452,17 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 						return false
 					}
 					lastID = evs[len(evs)-1].ID
+				}
+				if len(evs) == 500 {
+					continue
+				}
+				if !hidden {
+					break
+				}
+				select {
+				case <-qctx.Done():
+					return false
+				case <-time.After(50 * time.Millisecond):
 				}
 			}
 		}
@@ -456,7 +480,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				pctx, cancel := context.WithTimeout(ctx, 2*wsWriteWait)
+				pctx, cancel := context.WithTimeout(ctx, 2*h.writeWait)
 				err := c.Ping(pctx)
 				cancel()
 				if err != nil {

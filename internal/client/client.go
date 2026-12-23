@@ -201,6 +201,20 @@ func IsHTTP(err error) bool {
 	return errors.As(err, &h)
 }
 
+// NoRoute reports whether err says that the server does not know the endpoint: it is older than
+// this client. A 404 about a thing (an unknown teammate) names it instead.
+func NoRoute(err error) bool {
+	var h *HTTPError
+	return errors.As(err, &h) && h.Status == http.StatusNotFound && h.Msg == http.StatusText(http.StatusNotFound)
+}
+
+// AnswerRequired reports whether the server refused a reply for having no answer: one older than
+// v0.4.1 does that to a question passed to the operator.
+func AnswerRequired(err error) bool {
+	var h *HTTPError
+	return errors.As(err, &h) && h.Status == http.StatusBadRequest && h.Msg == "answer required"
+}
+
 // Do sends in as JSON (nil for no body) and decodes the answer into out (nil to discard).
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader

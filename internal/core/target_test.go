@@ -87,8 +87,8 @@ func targetOf(t *testing.T, s *core.Service, user string, id int64) (target, fro
 	return "", ""
 }
 
-// A question goes to the session where its recipient last sent a message, whatever the
-// repositories, tasks, heartbeats and inbox followers of the others; a wake-up notification and
+// A question about nothing the recipient's sessions work on goes to the session where they last
+// sent a message, whatever the heartbeats and inbox followers of the others; a wake-up notification and
 // a scheduled run do not count, and a cron session never takes a question. Only that session's
 // block shows it. Without a session the inbox lists everything, as before.
 func TestQuestionGoesToLastPrompt(t *testing.T) {
@@ -109,7 +109,7 @@ func TestQuestionGoesToLastPrompt(t *testing.T) {
 	ev(t, s, api.Prompt, "acron", alice, func(e *api.Event) {
 		e.Text = "[IMPORTANT: You are running as a scheduled cron job] check"
 	})
-	q1 := askQ(t, s, api.AskRequest{Question: "q1", Repo: repo, Task: "feat-x", SessionID: "nobody"})
+	q1 := askQ(t, s, api.AskRequest{Question: "q1", Repo: "github.com/acme/third", Task: "feat-x", SessionID: "nobody"})
 	if got, _ := targetOf(t, s, "alice@example.com", q1); got != "a2" {
 		t.Fatalf("addressee %q, want a2 (the last typed message)", got)
 	}

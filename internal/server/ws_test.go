@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/core"
 	"github.com/enyonee/teamx/internal/testpg"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -157,7 +159,7 @@ func TestPushAcrossServers(t *testing.T) {
 // after last_id; the listener survives the loss of its connection.
 func TestPushCatchUpAndListenerReconnect(t *testing.T) {
 	pool := testpg.Pool(t)
-	a, _ := newTestServer(t, pool)
+	a, svc := newTestServer(t, pool)
 	start(t, a.URL, "alice-1", wsAlice, "r", "")
 	start(t, a.URL, "bob-1", wsBob, "r", "")
 	c := dialWS(t, a.URL, "user=bob@example.com&session=bob-1")
@@ -176,6 +178,7 @@ func TestPushCatchUpAndListenerReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	postJSON(t, a.URL, "/v1/remember", api.RememberRequest{Actor: wsAlice, Repo: "r", Text: "use pgx v5"}, nil)
+	waitHorizon(t, svc, "r", last)
 	w := dialWS(t, a.URL, "topics=feed&repo=r&last_id="+itoa(last))
 	fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_, b, err := w.Read(fctx)
@@ -276,7 +279,7 @@ func TestPushRefusals(t *testing.T) {
 // nothing else would deliver it.
 func TestPushFeedCatchUpWaitsForHorizon(t *testing.T) {
 	pool := testpg.Pool(t)
-	a, _ := newTestServer(t, pool)
+	a, svc := newTestServer(t, pool)
 	start(t, a.URL, "alice-h", wsAlice, "rh", "")
 	var last int64
 	if err := pool.QueryRow(context.Background(), "SELECT max(id) FROM events").Scan(&last); err != nil {
@@ -296,8 +299,92 @@ func TestPushFeedCatchUpWaitsForHorizon(t *testing.T) {
 	if err := older.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	waitHorizon(t, svc, "rh", last)
 	if f := readFrame(t, w, 5*time.Second); f.Type != "feed" || len(f.Events) != 1 || !strings.Contains(f.Events[0].Text, "behind the horizon") {
 		t.Fatalf("feed catch-up: %+v", f)
+	}
+}
+
+// waitHorizon waits until the feed lists the events after last: the other packages' tests run on
+// the same Postgres, and any older write transaction of theirs holds the events back.
+func waitHorizon(t *testing.T, svc *core.Service, repo string, last int64) {
+	t.Helper()
+	for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		hidden, err := svc.FeedHidden(context.Background(), repo, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hidden {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("a write transaction holds the feed back for a minute")
+		}
+	}
+}
+
+// commitAt commits tx right before the n-th check for hidden events.
+type commitAt struct {
+	mu sync.Mutex
+	n  int
+	tx pgx.Tx
+}
+
+func (c *commitAt) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(d.SQL, "SELECT EXISTS (SELECT 1 FROM events") {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.n--; c.n == 0 {
+			_ = c.tx.Commit(context.Background())
+		}
+	}
+	return ctx
+}
+func (*commitAt) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A catch-up loses no hidden event, whether it becomes visible just as the catch-up looks or only
+// after many looks (a client whose connection closes meanwhile comes back with its last_id).
+func TestPushFeedCatchUpLosesNothing(t *testing.T) {
+	for _, n := range []int{1, 105} {
+		pool := testpg.Pool(t)
+		older, err := pool.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &commitAt{n: n, tx: older}
+		defer func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			_ = older.Rollback(context.Background())
+		}()
+		if _, err := older.Exec(context.Background(), "SELECT pg_current_xact_id()"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := pool.Config()
+		cfg.ConnConfig.Tracer = c
+		traced, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(traced.Close)
+		a, _ := newTestServer(t, traced)
+		postJSON(t, a.URL, "/v1/remember", api.RememberRequest{Actor: wsAlice, Repo: "rh", Text: "behind the horizon"}, nil)
+		var f core.PushFrame
+		for end := time.Now().Add(20 * time.Second); f.Type == ""; {
+			w := dialWS(t, a.URL, "topics=feed&repo=rh&last_id=0")
+			ctx, cancel := context.WithDeadline(context.Background(), end)
+			_, b, err := w.Read(ctx)
+			cancel()
+			if time.Now().After(end) {
+				t.Fatalf("visible at look %d: the event is lost\n%s", n, horizonDiag(pool, 0))
+			}
+			if err == nil {
+				_ = json.Unmarshal(b, &f)
+			}
+		}
+		if len(f.Events) != 1 || !strings.Contains(f.Events[0].Text, "behind the horizon") {
+			t.Fatalf("%+v", f)
+		}
 	}
 }
 

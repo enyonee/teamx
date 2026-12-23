@@ -503,6 +503,37 @@ ALTER TABLE inbox ADD COLUMN IF NOT EXISTS agreed_at timestamptz;
 ALTER TABLE inbox ADD COLUMN IF NOT EXISTS thread_id bigint;
 CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(thread_id) WHERE thread_id IS NOT NULL;
 `},
+	{15, "questions passed to the operator, one reminder, addressee by topic, client versions", `
+-- the agent showed the question to its operator, who answers; the asking session was told
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS handed_at timestamptz;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS handed_seen boolean NOT NULL DEFAULT false;
+-- the one reminder of an unanswered question
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS reminded_at timestamptz;
+-- the session closest to the topic (NULL: none; other than target_session: it slept and the
+-- question went on), when the addressee was chosen (NULL: at ts), when its follower got it
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS topic_session text;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS routed_at timestamptz;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS woken_at timestamptz;
+CREATE INDEX IF NOT EXISTS inbox_pending_target ON inbox(target_session) WHERE status = 'pending';
+-- the teamx version of the client that last reported on the session ('': unknown)
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '';
+CREATE OR REPLACE FUNCTION teamx_notify_inbox() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  -- a new question, its answer, a new addressee session, an answer readdressed to another asking
+  -- session, or a question passed to the operator; not delivery marks or expiry
+  IF TG_OP = 'UPDATE' AND NEW.answer IS NOT DISTINCT FROM OLD.answer
+     AND NEW.target_session IS NOT DISTINCT FROM OLD.target_session
+     AND NEW.from_session IS NOT DISTINCT FROM OLD.from_session
+     AND NEW.handed_at IS NOT DISTINCT FROM OLD.handed_at THEN
+    RETURN NULL;
+  END IF;
+  PERFORM pg_notify('teamx_' || TG_TABLE_SCHEMA, json_build_object('t', 'i', 'id', NEW.id,
+    'to', COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key = NEW.to_user), NEW.to_user),
+    'from', COALESCE((SELECT p.alias_of FROM people p WHERE p.user_key = NEW.from_user), NEW.from_user),
+    'ts', COALESCE(NEW.target_session, ''), 'fs', NEW.from_session)::text);
+  RETURN NULL;
+END $f$;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

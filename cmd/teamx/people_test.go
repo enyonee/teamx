@@ -131,12 +131,16 @@ func TestPeopleCommands(t *testing.T) {
 		t.Fatal("bad id must fail")
 	}
 	out, _ = e.run(t, "inbox")
+	mustHave(t, out, "Questions for you (0, 0 waiting", "teamx inbox --all")
+	out, _ = e.run(t, "inbox", "1")
+	mustHave(t, out, "your answer: pgx v5, see store/db.go")
+	out, _ = e.run(t, "inbox", "--all")
 	mustHave(t, out, "your answer: pgx v5, see store/db.go")
 
 	e.as(t, "Bob", "bob@example.com")
 	out, _ = e.run(t, "inbox", "--json")
-	var in map[string][]core.InboxItem
-	if json.Unmarshal([]byte(out), &in) != nil || len(in["from_me"]) != 1 || in["from_me"][0].Status != "answered" {
+	var in core.InboxView // the answer no session has shown is still open news
+	if json.Unmarshal([]byte(out), &in) != nil || len(in.FromMe) != 1 || in.FromMe[0].Status != "answered" {
 		t.Fatalf("inbox --json: %s", out)
 	}
 
