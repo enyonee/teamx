@@ -1327,12 +1327,18 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 	return out, notice, nil
 }
 
-// staleNews: the event is the record of a decision that does not hold any more, or reads otherwise
-// since. The events of the changes themselves are news as any other; one the reader made is not
-// in the reader's news, so the old text would stand there alone.
-const staleNews = `(events.kind='knowledge' AND EXISTS (SELECT 1 FROM knowledge k WHERE k.id=(events.meta->>'knowledge_id')::bigint
-	AND (events.text LIKE '['||k.kind||']%' OR events.text LIKE '['||k.kind||', replaces #%')
-	AND (NOT (` + knowledgeActive + `) OR EXISTS (SELECT 1 FROM knowledge_history c WHERE c.knowledge_id=k.id AND c.action='edit' AND c.ts>events.ts))))`
+// staleNews: the event shows a text of a decision that does not hold any more or reads otherwise since,
+// whatever the event is: the record, an edit, a restore. The change that made it stale may be the
+// reader's own, which is not in the reader's news, so the old text would stand there alone. What says
+// that a decision was hidden is news as it is. Events of versions that name no decision are kept.
+//
+// An event is "[what happened] text". One of an older text may end with the current text too ("[x] y"
+// edited to "y"): then the older one is the longer match.
+const staleNews = `(events.kind='knowledge' AND events.text NOT LIKE '[hidden #%' AND events.text NOT LIKE '[no longer agreed] %'
+	AND EXISTS (SELECT 1 FROM knowledge k WHERE k.id=(events.meta->>'knowledge_id')::bigint
+	AND (NOT (` + knowledgeActive + `) OR EXISTS (SELECT 1 FROM knowledge_history c WHERE c.knowledge_id=k.id AND c.action='edit'
+	  AND (right(events.text, char_length(k.text)+2) <> '] '||k.text
+	    OR char_length(c.old_text) > char_length(k.text) AND right(events.text, char_length(c.old_text)+2) = '] '||c.old_text)))))`
 
 // updates is the incremental context for a prompt: only what is new since the session's
 // cursor; empty when there is nothing.

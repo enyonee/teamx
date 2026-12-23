@@ -22,6 +22,10 @@ import (
 // handoffs, standup; the search also lists replaced ones, last and marked. A restore makes any of
 // them current again. Every change after the recording is a row of knowledge_history.
 //
+// A repetition follows the decision it repeats: while that one is replaced or hidden, the repetition
+// does not come up instead, and recording its text again names that decision. An edit lets the
+// repetitions go (see editDecision): the new text does not say what they say.
+//
 // A replacement is current at the moment it replaces (its row is locked), so the links never form
 // a ring. Changes lock the rows they touch in id order, after the lock of the text (lockText).
 
@@ -91,7 +95,9 @@ func queryDecisions(ctx context.Context, q db, where string, args ...any) ([]*de
 
 // lockDecisions locks decisions and returns those that exist, as they are after the lock. Not FOR
 // UPDATE: that would also wait for prompts recording what they showed (the foreign key of
-// knowledge_seen), and they for it, up to a deadlock.
+// knowledge_seen), and they for it, up to a deadlock. An edit does wait for them all the same: text
+// is part of the unique index (user_key, repo, text), so the UPDATE that changes it takes the full
+// row lock (FOR UPDATE).
 func lockDecisions(ctx context.Context, q db, ids []int64) (map[int64]*decision, error) {
 	ds, err := queryDecisions(ctx, q, "id = ANY($1) ORDER BY id FOR NO KEY UPDATE", ids)
 	out := map[int64]*decision{}
@@ -162,6 +168,8 @@ func (s *Service) addKnowledge(ctx context.Context, q db, n newDecision) (record
 		}
 		if f := locked[found]; found != 0 && (f == nil || f.Key != nk) {
 			continue // edited before the lock was granted: it says something else now
+		} else if same != found && (f.DuplicateOf == nil || *f.DuplicateOf != same) {
+			continue // the decision it repeated was edited meanwhile: it stands for itself
 		}
 		old = locked[same]
 		break
@@ -353,6 +361,7 @@ func (s *Service) Revise(ctx context.Context, r api.ReviseRequest) (api.ReviseRe
 		}
 		by := newDecision{key: r.Actor.Key(), name: r.Actor.Display(), task: clip(r.Task, 200), sid: sid}
 		nk := decisionKey(text)
+		ids := []int64{r.ID}
 		if edit {
 			var repo string // never changes
 			if err := tx.QueryRow(ctx, "SELECT repo FROM knowledge WHERE id=$1", r.ID).Scan(&repo); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -361,8 +370,18 @@ func (s *Service) Revise(ctx context.Context, r api.ReviseRequest) (api.ReviseRe
 			if err := lockText(ctx, tx, repo, nk); err != nil {
 				return err
 			}
+			// the repetitions change with it: locked together, in id order
+			rows, err := tx.Query(ctx, "SELECT id FROM knowledge WHERE duplicate_of=$1", r.ID)
+			if err != nil {
+				return err
+			}
+			repeats, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+			if err != nil {
+				return err
+			}
+			ids = append(ids, repeats...)
 		}
-		locked, err := lockDecisions(ctx, tx, []int64{r.ID})
+		locked, err := lockDecisions(ctx, tx, ids)
 		if err != nil {
 			return err
 		}
@@ -460,11 +479,25 @@ func (s *Service) editDecision(ctx context.Context, tx pgx.Tx, by newDecision, d
 	if err := s.addHistory(ctx, tx, by, d, api.ActionEdit, text, 0, reason); err != nil {
 		return err
 	}
+	ids := []int64{d.ID}
+	if key != d.Key { // else only case or punctuation changed: they still repeat it
+		// without an embedding they are compared again in the background, after the new text: one that
+		// still says the same is marked again
+		rows, err := tx.Query(ctx, "UPDATE knowledge SET duplicate_of=NULL"+set+" WHERE duplicate_of=$1 RETURNING id", d.ID)
+		if err != nil {
+			return err
+		}
+		repeats, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		ids = append(ids, repeats...)
+	}
 	// a session that was shown the old text may be shown the new one
 	if _, err := tx.Exec(ctx, "DELETE FROM knowledge_seen WHERE knowledge_id=$1 AND session_id<>$2", d.ID, by.sid); err != nil {
 		return err
 	}
-	return s.syncDecisions(ctx, tx, []int64{d.ID})
+	return s.syncDecisions(ctx, tx, ids)
 }
 
 func (s *Service) hideDecision(ctx context.Context, tx pgx.Tx, by newDecision, d *decision, reason string) error {

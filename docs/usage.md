@@ -248,7 +248,7 @@ for the repository. The rest of the team gets it in three ways:
   the message decides; the session's goal, plan and branch only support it. Messages under 15 characters,
   wake-up notifications and scheduled runs bring none, and neither does a message nothing is close to. Of a long
   message the first 2000 characters count, with up to 20 cards and merge requests.
-- **As news** in the block of the next prompt, when a teammate records or changes one. The record of a decision that was
+- **As news** in the block of the next prompt, when a teammate records or changes one. A text of a decision that was
   replaced, hidden or edited since is left out; the changes teammates made are listed.
 
 A session is shown a decision once in any of these ways, and never one it recorded itself. As with the
@@ -272,7 +272,7 @@ teamx has no authentication, so it does not check who changes what. Agents are t
 decision only at their operator's word.
 
 Summaries of past sessions (goal, latest result) stay as they were written, also where they mention a
-decision that was replaced since; only `team_ask` leaves such a text out of them,
+decision that was replaced or hidden since, the card of the session that changed it included; only `team_ask` leaves such a text out of them,
 when it is there word for word and has 25 characters or more.
 
 ## Search

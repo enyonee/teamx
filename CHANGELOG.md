@@ -16,7 +16,8 @@ What changed in each release. Archives and checksums are on the
 - `team_revise` / `teamx decision edit|hide|restore` changes a decision, `team_history` / `teamx decision
   history` shows who changed what and why. Nothing is deleted: a withdrawn agreement is hidden now, too.
 - Recording the text of a replaced or hidden decision again says so instead of reporting a duplicate.
-- The news of a prompt no longer lists the record of a decision that was replaced, hidden or edited since.
+- The news of a prompt no longer shows a text of a decision that was replaced, hidden or edited since.
+- Editing a decision brings back the ones that were set aside as repetitions of its old text.
 - The server removes secrets from a text before it cuts it, and from search queries, also for clients that do not.
 - `teamx search` prints the ids of decisions.
 - With embeddings on, the server now also sends prompts and the session's goal, plan and branch to the

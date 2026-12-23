@@ -85,7 +85,8 @@ extension or the key the server works as before: full-text search, no vectors. W
 embedded while full-text search runs; an embedding slower than 800 ms is skipped and full-text
 results stand alone), and an auto-recorded decision that repeats a recent one by meaning
 (cosine distance below 0.04) is marked `duplicate_of` the earlier one: it stays in the
-database but is left out of the digest, search, standup and `team_ask` answers. The immediate
+database but is left out of the digest, search, standup and `team_ask` answers. When the earlier one is
+edited, the mark is taken off and the two are compared again. The immediate
 answer of `team_ask` also looks up that person's decisions and sessions by meaning, under the
 same 800 ms limit and with the same fallback.
 

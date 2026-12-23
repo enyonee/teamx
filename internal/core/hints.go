@@ -139,8 +139,9 @@ func (p *embedPause) done(ok bool) bool {
 }
 
 // embedSoon embeds texts within wait. A failure or a slow API returns nil; after several in a row
-// the API is not called for a while, so that not every prompt waits.
-func (s *Service) embedSoon(ctx context.Context, wait time.Duration, texts ...string) [][]float32 {
+// the API is not called for a while, so that not every prompt waits. short: wait is less than the API
+// is normally given, so running out of it says nothing about the API.
+func (s *Service) embedSoon(ctx context.Context, wait time.Duration, short bool, texts ...string) [][]float32 {
 	if !s.cfg.Embed.enabled() || s.pause.on() || s.vectorSchema(ctx) == "" {
 		return nil
 	}
@@ -148,7 +149,8 @@ func (s *Service) embedSoon(ctx context.Context, wait time.Duration, texts ...st
 	defer cancel()
 	vecs, err := s.embed(ectx, texts)
 	if err != nil {
-		if ctx.Err() == nil && s.pause.done(false) { // not a client that went away
+		// not a client that went away
+		if ctx.Err() == nil && !(short && ectx.Err() != nil) && s.pause.done(false) {
 			slog.Warn("teamx: prompt embeddings keep failing or being slow: hints search by words for a while",
 				"err", err, "wait", wait, "failures", hintFailures, "pause", hintPause)
 		}
@@ -188,7 +190,10 @@ func (s *Service) hints(client context.Context, ev *api.Event) []int64 {
 		texts = append(texts, embedText(q.card))
 	}
 	if wait := min(s.cfg.Hints.Wait, time.Until(deadline)-hintSearch); wait > 0 {
-		q.vecs = s.embedSoon(ctx, wait, texts...)
+		// the database took the rest of the time. When Wait does not fit into Total at all, the
+		// first query always takes a little of it: that is no short wait
+		short := wait < min(s.cfg.Hints.Wait, (s.cfg.Hints.Total-hintSearch)*9/10)
+		q.vecs = s.embedSoon(ctx, wait, short, texts...)
 	}
 	ds, err := s.closest(ctx, q)
 	if err != nil {
@@ -240,7 +245,7 @@ func hintNamed(text, repo string) []string {
 // similar lists the current decisions of a repository close to text, leaving out one.
 func (s *Service) similar(ctx context.Context, text, repo string, except int64) []*decision {
 	ds, err := s.closest(ctx, closeQuery{text: text, repo: repo, exclude: except, n: similarShown,
-		vecs: s.embedSoon(ctx, queryEmbedTimeout, embedText(text))})
+		vecs: s.embedSoon(ctx, queryEmbedTimeout, false, embedText(text))})
 	if err != nil {
 		slog.Warn("teamx: similar decisions not found", "err", err)
 	}

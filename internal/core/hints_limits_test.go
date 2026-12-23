@@ -286,6 +286,62 @@ func TestEmbedPause(t *testing.T) {
 	}
 }
 
+// A prompt whose time was taken by the database gives the API less than --hint-wait: running out of
+// that is no failure of the API. Running out of the whole wait is, also when it is cut by the total.
+func TestEmbedPauseNotForSlowDatabase(t *testing.T) {
+	pool := testpg.Pool(t)
+	hasVector(t, pool)
+	var calls atomic.Int32
+	hung := newEmbedAPI(t, func(r *http.Request, _ string) ([]float64, bool) {
+		calls.Add(1)
+		<-r.Context().Done()
+		return nil, false
+	})
+	rememberQ(t, core.New(pool, core.Config{}), alice, "thumbnails are rendered by imgproxy")
+	embed := core.EmbedConfig{URL: hung.URL, APIKey: "k"}
+	n := 0
+	three := func(s *core.Service) func() { // three prompts at once
+		var wg sync.WaitGroup
+		for range 3 {
+			n++
+			sid := fmt.Sprintf("s%d", n)
+			wg.Go(func() {
+				if _, err := s.HandleEvent(ctx, api.Event{Type: api.Prompt, SessionID: sid, Actor: bob, Repo: repo, Text: "who renders thumbnails, imgproxy?"}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		return wg.Wait
+	}
+	s := core.New(pool, core.Config{Embed: embed, Hints: core.HintConfig{Wait: 2 * time.Second, Total: 4 * time.Second}})
+	holding(t, pool, "LOCK TABLE sessions", func(tx pgx.Tx, waited func()) {
+		wait := three(s)
+		waited()
+		time.Sleep(2200 * time.Millisecond) // 1.3 s are left for the API
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wait()
+	})
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("%d calls while the database was slow, want 3", got)
+	}
+	three(s)()
+	if got := calls.Load(); got != 6 {
+		t.Fatalf("%d calls, want 6: a slow database paused the API", got)
+	}
+	three(s)()
+	if got := calls.Load(); got != 6 {
+		t.Fatalf("%d calls, want 6: three timeouts of the whole wait must pause the API", got)
+	}
+	long := core.New(pool, core.Config{Embed: embed, Hints: core.HintConfig{Wait: 10 * time.Second, Total: 2 * time.Second}})
+	three(long)()
+	three(long)()
+	if got := calls.Load(); got != 9 {
+		t.Fatalf("%d calls, want 9: a wait longer than the total must pause the API too", got)
+	}
+}
+
 type lockedBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
