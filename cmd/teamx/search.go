@@ -56,7 +56,11 @@ func formatSearch(r api.SearchResponse) string {
 		if h.Task != "" {
 			task = " @ " + h.Task
 		}
-		fmt.Fprintf(&b, "[%s] %s, %s, %s%s\n    %s\n", h.Kind, h.User, h.When, h.Repo, task, h.Snippet)
+		kind := h.Kind
+		if kind != "session" {
+			kind += " #" + h.ID
+		}
+		fmt.Fprintf(&b, "[%s] %s, %s, %s%s\n    %s\n", kind, h.User, h.When, h.Repo, task, h.Snippet)
 	}
 	return b.String()
 }

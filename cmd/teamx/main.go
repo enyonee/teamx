@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -76,7 +77,9 @@ Usage:
   teamx whoami [--set-name NAME] [--set-email EMAIL]    who you are to the team (writes the client config)
   teamx reply <id> <answer…> [--agreed] [--initiator agent|operator] [--json]  answer a question (again, to add to it)
   teamx reply <id> --to-operator                         no answer yet: the operator has been shown the question
-  teamx remember <text…> [--kind decision|finding|lesson] [--json]
+  teamx remember <text…> [--kind decision|finding|lesson] [--supersedes ID,…] [--json]   (prints similar decisions)
+  teamx decision edit <id> <text…> | hide <id> | restore <id>  [--reason R] [--json]
+  teamx decision history [<id>] [--repo R] [--all] [--json]   who changed a decision and why; without id: the latest changes
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
   teamx standup [--since 24h] [--repo R] [--all] [--user U] [--json]
   teamx stats [--since 7d] [--user U] [--json]           how much the agents settle by themselves
@@ -128,7 +131,7 @@ func main() {
 		err = spoolCmd(args, os.Stdout)
 	case "healthcheck":
 		os.Exit(healthcheckCmd(args, os.Stdout, os.Stderr))
-	case "now", "ask", "announce", "inbox", "reply", "remember", "watch", "standup", "stats", "search":
+	case "now", "ask", "announce", "inbox", "reply", "remember", "decision", "watch", "standup", "stats", "search":
 		err = peopleCmd(cmd, args)
 	case "quiet":
 		cwd, _ := os.Getwd()
@@ -167,6 +170,19 @@ func env(name, def string) string {
 	return def
 }
 
+// envFloat reads a number from the environment (0 when it is not set or is no number).
+func envFloat(name string) float64 {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return 0
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		slog.Warn("not a number: the default is used", "variable", name)
+	}
+	return f
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", env("TEAMX_ADDR", "127.0.0.1:8765"), "listen address")
@@ -187,7 +203,16 @@ func serve(args []string) error {
 	embedURL := fs.String("embed-url", os.Getenv("TEAMX_EMBED_URL"), "OpenAI-compatible embeddings API base (default https://api.openai.com/v1 when a key is set)")
 	embedModel := fs.String("embed-model", env("TEAMX_EMBED_MODEL", "text-embedding-3-small"), "embedding model (must return 1536 numbers)")
 	embedEvery := fs.Duration("embed-interval", 15*time.Second, "how often new decisions and session summaries are embedded")
+	hints := core.HintConfig{}
+	fs.IntVar(&hints.Max, "hints", 3, "most decisions shown with a prompt they are about (0: none)")
+	fs.Float64Var(&hints.Distance, "hint-distance", envFloat("TEAMX_HINT_DISTANCE"), "decisions at this cosine distance or farther are not close (0: default 0.5)")
+	fs.Float64Var(&hints.Margin, "hint-margin", envFloat("TEAMX_HINT_MARGIN"), "allowed distance from the closest decision (0: default 0.08)")
+	fs.Float64Var(&hints.Share, "hint-share", envFloat("TEAMX_HINT_SHARE"), "without embeddings: least share of common words, 0 to 1 (0: default 0.2)")
+	fs.DurationVar(&hints.Wait, "hint-wait", 400*time.Millisecond, "a prompt waits this long for the embeddings API")
 	_ = fs.Parse(args)
+	if hints.Max == 0 {
+		hints.Max = -1
+	}
 	if *dbURL == "" {
 		return errors.New("database URL is not set: pass --database-url or set TEAMX_DATABASE_URL")
 	}
@@ -209,6 +234,7 @@ func serve(args []string) error {
 	svc := core.New(pool, core.Config{DigestChars: *digest, QuestionTTL: *ttl, MaxHops: *hops, ThreadLimit: *threads, SessionIdle: *idle,
 		HandoffRetention: *handoffs, OperatorTTL: *opTTL, FYITTL: *fyiTTL, RemindAfter: *remind, SleepAfter: *sleep,
 		AnnounceIdle: *annIdle, AnnounceSkip: strings.FieldsFunc(*annSkip, func(r rune) bool { return r == ',' || r == ' ' }),
+		Hints: hints,
 		// the key comes only from the environment, so it never shows in the process list
 		Embed: core.EmbedConfig{URL: *embedURL, Model: *embedModel, APIKey: os.Getenv("TEAMX_EMBED_API_KEY")}})
 	if os.Getenv("TEAMX_EMBED_API_KEY") != "" && *embedEvery > 0 {
@@ -430,6 +456,8 @@ func (x *cli) runCmd(ctx context.Context, cmd string, args []string) error {
 		return x.inboxCtx(ctx, args)
 	case "reply":
 		return x.reply(args)
+	case "decision":
+		return x.decision(args)
 	case "remember":
 		return x.remember(args)
 	case "stats":

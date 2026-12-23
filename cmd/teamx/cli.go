@@ -537,6 +537,7 @@ func (x *cli) reply(args []string) error {
 func (x *cli) remember(args []string) error {
 	fs := newFlags("remember", x.errw)
 	kind := fs.String("kind", "decision", "decision, finding or lesson")
+	super := fs.String("supersedes", "", "comma-separated ids of the decisions this one replaces")
 	asJSON := fs.Bool("json", false, "machine-readable output")
 	rest, err := parseFlags(fs, args)
 	if err != nil {
@@ -544,7 +545,7 @@ func (x *cli) remember(args []string) error {
 	}
 	text := strings.TrimSpace(strings.Join(rest, " "))
 	if text == "" {
-		return errors.New("usage: teamx remember <text…> [--kind decision|finding|lesson] [--json]")
+		return errors.New("usage: teamx remember <text…> [--kind decision|finding|lesson] [--supersedes ID,…] [--json]")
 	}
 	if err := x.refusePrivate("remember"); err != nil {
 		return err
@@ -552,12 +553,20 @@ func (x *cli) remember(args []string) error {
 	if !contains(api.KnowledgeKinds, *kind) {
 		return fmt.Errorf("--kind must be one of %s, got %q", strings.Join(api.KnowledgeKinds, ", "), *kind)
 	}
+	ids, err := parseIDs(*super)
+	if err != nil {
+		return err
+	}
 	repo := ident.Repo(x.cwd)
 	var out api.RememberResponse
 	err = x.call("POST", "/v1/remember", api.RememberRequest{Actor: x.actor(), Repo: repo, Task: ident.Task(x.cwd),
-		Kind: *kind, Text: redact.String(text)}, &out)
+		Kind: *kind, Text: redact.String(text), Supersedes: ids}, &out)
 	if err != nil {
 		return err
+	}
+	old := out.Unsupported(ids)
+	if old != "" {
+		fmt.Fprintln(x.errw, old)
 	}
 	if *asJSON {
 		return x.printJSON(out)
@@ -568,8 +577,19 @@ func (x *cli) remember(args []string) error {
 	}
 	if out.Stored {
 		fmt.Fprintf(x.out, "Recorded %s #%d %s. Teammates see it in their next session digest.\n", *kind, out.ID, where)
+	} else if e := out.Existing; e != nil && e.Status != api.StatusCurrent {
+		fmt.Fprintln(x.out, out.Note)
 	} else {
 		fmt.Fprintf(x.out, "Already recorded %s: the same text is in the team's knowledge, nothing added.\n", where)
+	}
+	if old == "" && len(out.Superseded) > 0 {
+		fmt.Fprintf(x.out, "Replaced: %s.\n", idList(out.Superseded))
+	}
+	if len(out.Similar) > 0 {
+		fmt.Fprintln(x.out, "Similar decisions, still current (replace: the same command with --supersedes ID,…):")
+		for _, d := range out.Similar {
+			fmt.Fprintf(x.out, "  #%d %s, %s: %s\n", d.ID, d.User, d.When, d.Text)
+		}
 	}
 	return nil
 }
