@@ -44,6 +44,8 @@ const (
 //	POST /v1/reply     answer a question
 //	POST /v1/announce  one message for information to the whole team
 //	POST /v1/remember  record a decision / finding / lesson
+//	POST /v1/knowledge edit, hide or restore a decision
+//	GET  /v1/knowledge ?id=N  a decision with its history; ?repo=  the latest changes
 //	GET  /v1/search    ?q=&repo=&limit=  full-text search over decisions and session summaries
 //	GET  /v1/inbox     ?user=[&session=]  questions to and from a user (session: only what wakes it);
 //	                   ?view=open: only what is open, cut short; ?id=N: one message in full
@@ -81,6 +83,19 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 	mux.HandleFunc("POST /v1/reply", post(log, svc.Reply))
 	mux.HandleFunc("POST /v1/announce", post(log, svc.Announce))
 	mux.HandleFunc("POST /v1/remember", post(log, svc.Remember))
+	mux.HandleFunc("POST /v1/knowledge", post(log, svc.Revise))
+	mux.HandleFunc("GET /v1/knowledge", func(w http.ResponseWriter, r *http.Request) {
+		var id int64
+		if v := r.URL.Query().Get("id"); v != "" {
+			var err error
+			if id, err = strconv.ParseInt(v, 10, 64); err != nil || id <= 0 {
+				writeJSON(w, http.StatusBadRequest, api.ErrorResponse{Error: "id must be the number of a decision"})
+				return
+			}
+		}
+		out, err := svc.History(r.Context(), id, r.URL.Query().Get("repo"))
+		respond(w, log, out, err)
+	})
 	mux.HandleFunc("POST /v1/precheck", post(log, svc.Precheck))
 	mux.HandleFunc("GET /v1/now", func(w http.ResponseWriter, r *http.Request) {
 		out, err := svc.Now(r.Context(), r.URL.Query().Get("repo"), r.URL.Query().Get("task"))

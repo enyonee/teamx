@@ -92,6 +92,8 @@ type Config struct {
 	// taken from the environment (EmbedConfigFromEnv); without a URL and key only full-text
 	// search is used.
 	Embed EmbedConfig
+	// Hints tunes the decisions shown with a prompt (hints.go).
+	Hints HintConfig
 }
 
 // DefaultConfig returns the defaults.
@@ -109,6 +111,8 @@ type Service struct {
 	cfg  Config
 	now  func() time.Time
 	vec  vectorState
+	// pause: see embedSoon
+	pause embedPause
 }
 
 // New returns a service. Zero config fields take defaults.
@@ -148,6 +152,7 @@ func New(pool *pgxpool.Pool, cfg Config) *Service {
 		cfg.Embed = EmbedConfigFromEnv()
 	}
 	cfg.Embed = cfg.Embed.withDefaults()
+	cfg.Hints = cfg.Hints.withDefaults()
 	return &Service{pool: pool, cfg: cfg, now: time.Now}
 }
 
@@ -486,33 +491,6 @@ func decisionKey(text string) string {
 // knowledgeText is the stored form of a decision text.
 func knowledgeText(text string) string { return redact.String(clip(text, 800)) }
 
-// addKnowledge stores a decision with its search document and feed event in one statement.
-// A decision whose normalised text is already recorded in the repository, by anyone, stores
-// nothing and returns 0: the first author stays the author. An advisory lock per (repository,
-// normalised text) makes the check and the insert atomic between concurrent writers.
-func (s *Service) addKnowledge(ctx context.Context, q db, key, name, repo, task, sid, kind, text, origin string) (int64, error) {
-	text = knowledgeText(text)
-	nk := decisionKey(text)
-	if _, err := q.Exec(ctx, "SELECT pg_advisory_xact_lock($1::int4, hashtext($2))",
-		knowledgeLockClass, repo+"\n"+nk); err != nil {
-		return 0, err
-	}
-	var id int64
-	err := q.QueryRow(ctx, `WITH k AS (INSERT INTO knowledge(user_key,user_name,repo,task,session_id,kind,text,norm_key,origin)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$9,$10
-		WHERE NOT EXISTS (SELECT 1 FROM knowledge WHERE repo=$3 AND norm_key=$9)
-		ON CONFLICT (user_key,repo,text) DO NOTHING RETURNING id),
-		d AS (INSERT INTO docs(user_key,repo,source,ref,text) SELECT $1,$3,$6,k.id::text,$7 FROM k),
-		e AS (INSERT INTO events(session_id,user_key,user_name,repo,task,kind,text)
-		      SELECT $5,$1,$2,$3,$4,'knowledge',$8 FROM k)
-		SELECT id FROM k`,
-		key, name, repo, task, sid, kind, text, redact.String("["+kind+"] "+text), nk, origin).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
-	return id, err
-}
-
 // ---------------------------------------------------------------- events
 
 // HandleEvent records a neutral event and returns the context to inject, if any.
@@ -530,6 +508,8 @@ func (s *Service) HandleEvent(ctx context.Context, ev api.Event) (api.EventRespo
 		// internal helpers (e.g. prompt suggestions) carry no agent type: not team-relevant
 		return api.EventResponse{Ignored: true}, nil
 	}
+	// before the transaction: it may call the embedding API
+	hints := s.hints(ctx, &ev)
 	var resp api.EventResponse
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		if ev.EventID != "" {
@@ -567,7 +547,7 @@ func (s *Service) HandleEvent(ctx context.Context, ev api.Event) (api.EventRespo
 		if err := s.canon(ctx, tx, &ev.Actor, ev.Type == api.SessionStart); err != nil {
 			return err
 		}
-		r, err := s.dispatch(ctx, tx, &ev)
+		r, err := s.dispatch(ctx, tx, &ev, hints)
 		if err != nil {
 			return err
 		}
@@ -596,12 +576,12 @@ func eventHash(ev api.Event) string {
 	return sha(string(body))
 }
 
-func (s *Service) dispatch(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.EventResponse, error) {
+func (s *Service) dispatch(ctx context.Context, tx pgx.Tx, ev *api.Event, hints []int64) (api.EventResponse, error) {
 	switch ev.Type {
 	case api.SessionStart:
 		return s.sessionStart(ctx, tx, ev)
 	case api.Prompt:
-		return s.prompt(ctx, tx, ev)
+		return s.prompt(ctx, tx, ev, hints)
 	case api.SubagentDone:
 		return s.subagentDone(ctx, tx, ev)
 	case api.TurnEnd:
@@ -619,7 +599,7 @@ func (s *Service) dispatch(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.E
 			}
 			sid = x.ID
 		}
-		_, err := s.remember(ctx, tx, ev.Actor, ev.Repo, ev.Task, sid, ev.Kind, ev.Text)
+		_, err := s.remember(ctx, tx, ev.Actor, ev.Repo, ev.Task, sid, ev.Kind, ev.Text, nil)
 		return api.EventResponse{}, err
 	}
 	return api.EventResponse{}, errf(http.StatusBadRequest, "unknown event type %q", ev.Type)
@@ -644,7 +624,7 @@ func (s *Service) sessionStart(ctx context.Context, tx pgx.Tx, ev *api.Event) (a
 			fmt.Sprintf("%s resumed a session (%s)", x.UserName, source), nil); err != nil {
 			return api.EventResponse{}, err
 		}
-		text, notice, err := s.updates(ctx, tx, x, false)
+		text, notice, err := s.updates(ctx, tx, x, false, nil)
 		return api.EventResponse{Context: text, Notice: notice}, err
 	}
 	if _, err := s.addEvent(ctx, tx, x.ID, x.UserKey, x.UserName, x.Repo, x.Task, "session_start",
@@ -655,7 +635,7 @@ func (s *Service) sessionStart(ctx context.Context, tx pgx.Tx, ev *api.Event) (a
 	return api.EventResponse{Context: text, Notice: notice}, err
 }
 
-func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.EventResponse, error) {
+func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event, hints []int64) (api.EventResponse, error) {
 	x, _, err := s.ownSession(ctx, tx, ev, true)
 	if err != nil {
 		return api.EventResponse{}, err
@@ -685,7 +665,7 @@ func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Eve
 		last_prompt_at=CASE WHEN $5 THEN now() ELSE last_prompt_at END WHERE id=$1`, x.ID, goal, plan, kind, typed); err != nil {
 		return api.EventResponse{}, err
 	}
-	out, notice, err := s.updates(ctx, tx, x, typed)
+	out, notice, err := s.updates(ctx, tx, x, typed, hints)
 	return api.EventResponse{Context: out, Notice: notice}, err
 }
 
@@ -748,8 +728,11 @@ func (s *Service) extractDecisions(ctx context.Context, tx pgx.Tx, x *session, m
 		keys[i] = decisionKey(knowledgeText(line))
 		prefixes[i] = prefix(keys[i], 40)
 	}
+	// a replaced or hidden decision, and the text of one before an edit, count too: a session that
+	// quotes it does not bring it back
 	rows, err := tx.Query(ctx, `SELECT norm_key, user_key=$3 FROM knowledge WHERE repo=$1
-		AND (norm_key = ANY($2) OR (user_key=$3 AND left(norm_key, 40) = ANY($4)))`, x.Repo, keys, x.UserKey, prefixes)
+		AND (norm_key = ANY($2) OR (user_key=$3 AND left(norm_key, 40) = ANY($4)))
+		UNION ALL SELECT old_key, false FROM knowledge_history WHERE repo=$1 AND action='edit' AND old_key = ANY($2)`, x.Repo, keys, x.UserKey, prefixes)
 	if err != nil {
 		return err
 	}
@@ -773,7 +756,8 @@ func (s *Service) extractDecisions(ctx context.Context, tx pgx.Tx, x *session, m
 			continue
 		}
 		seenKey[keys[i]], seenPrefix[prefixes[i]] = true, true
-		if _, err := s.addKnowledge(ctx, tx, x.UserKey, x.UserName, x.Repo, x.Task, x.ID, "decision", line, "auto"); err != nil {
+		if _, err := s.addKnowledge(ctx, tx, newDecision{key: x.UserKey, name: x.UserName, repo: x.Repo, task: x.Task,
+			sid: x.ID, kind: "decision", text: line, origin: "auto"}); err != nil {
 			return err
 		}
 	}
@@ -933,26 +917,16 @@ func (s *Service) digest(ctx context.Context, tx pgx.Tx, x *session) (string, st
 			lines = append(lines, "  subagent result: "+oneLine(t, 220))
 		}
 	}
-	krows, err := tx.Query(ctx, "SELECT user_name, text, ts FROM knowledge WHERE repo=$1 AND duplicate_of IS NULL ORDER BY id DESC LIMIT 6", x.Repo)
+	ks, err := latestDecisions(ctx, tx, x.Repo, x.Task)
 	if err != nil {
 		return "", "", err
 	}
-	type kn struct {
-		User, Text string
-		TS         time.Time
-	}
-	ks, err := pgx.CollectRows(krows, func(r pgx.CollectableRow) (kn, error) {
-		var k kn
-		err := r.Scan(&k.User, &k.Text, &k.TS)
-		return k, err
-	})
-	if err != nil {
-		return "", "", err
-	}
+	decisions := map[int64]string{}
 	if len(ks) > 0 {
 		lines = append(lines, "Decisions and findings in this repository:")
 		for _, k := range ks {
-			lines = append(lines, fmt.Sprintf("- [%s, %s] %s", k.User, ago(now, k.TS), oneLine(k.Text, 220)))
+			decisions[k.ID] = s.decisionLine(k, 220)
+			lines = append(lines, decisions[k.ID])
 		}
 	}
 	foot := []string{"Team MCP tools: team_now, team_ask(to_user, question, kind), team_reply(question_id, answer, agreed), " +
@@ -970,6 +944,15 @@ func (s *Service) digest(ctx context.Context, tx pgx.Tx, x *session) (string, st
 	body := strings.Join(lines, "\n")
 	if len(body) > room {
 		body = clipBytes(body, room-16) + "\n…(truncated)"
+	}
+	var shown []int64
+	for id, line := range decisions {
+		if strings.Contains(body, line) { // not cut off
+			shown = append(shown, id)
+		}
+	}
+	if err := markSeen(ctx, tx, x.ID, shown); err != nil {
+		return "", "", err
 	}
 	return strings.Join(append(append([]string{head, body}, inbox...), foot...), "\n"), joinNotices(overlapNotice(ovs), notice), nil
 }
@@ -1360,15 +1343,17 @@ func (s *Service) inboxLines(ctx context.Context, tx pgx.Tx, user, session strin
 // An event therefore reaches a session exactly once, as soon as it is committed.
 //
 // typed: the person sent a message in the session, which may remind them of a question (remind).
-func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session, typed bool) (string, string, error) {
+// hints are the decisions close to it (see hints.go); they take the room that is left.
+func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session, typed bool, hints []int64) (string, string, error) {
 	type ev struct {
 		User, Kind, Text string
+		Decision         int64
 		Total            int
 	}
 	// n is inlined into each use (NOT MATERIALIZED) so every part is a bounded index scan:
 	// the latest few, a capped count, and the transactions at or above the horizon
 	rows, err := tx.Query(ctx, `WITH h AS MATERIALIZED (SELECT pg_snapshot_xmin(pg_current_snapshot()) AS horizon),
-		n AS NOT MATERIALIZED (SELECT id, tx, user_name, kind, text FROM events
+		n AS NOT MATERIALIZED (SELECT id, tx, user_name, kind, text, meta FROM events
 		  WHERE repo=$2 AND (tx, id) > ($3::text::xid8, $4::bigint) AND tx <> ALL($5::text[]::xid8[])
 		    AND user_key<>$6 AND kind IN ('turn','subagent','knowledge','session_start','session_end')
 		    AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=events.session_id AND (s.kind='cron'
@@ -1382,20 +1367,29 @@ func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session, typed bool
 		  seen_tx = ARRAY(SELECT DISTINCT t FROM (SELECT unnest($5::text[]::xid8[]) UNION ALL SELECT tx FROM fresh) u(t)
 		                  WHERE t >= h.horizon ORDER BY t)
 		  FROM h WHERE sessions.id=$1)
-		SELECT user_name, kind, text, (SELECT c FROM total) FROM shown ORDER BY tx DESC, id DESC`,
+		SELECT user_name, kind, text, COALESCE((meta->>'knowledge_id')::bigint, 0), (SELECT c FROM total) FROM shown ORDER BY tx DESC, id DESC`,
 		x.ID, x.Repo, x.CursorTx, x.EventCursor, x.SeenTx, x.UserKey, updatesShown, updatesCounted)
 	if err != nil {
 		return "", "", err
 	}
 	evs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ev, error) {
 		var e ev
-		err := r.Scan(&e.User, &e.Kind, &e.Text, &e.Total)
+		err := r.Scan(&e.User, &e.Kind, &e.Text, &e.Decision, &e.Total)
 		return e, err
 	})
 	if err != nil {
 		return "", "", err
 	}
 	slices.Reverse(evs)
+	var news []int64
+	for _, e := range evs {
+		if e.Decision != 0 {
+			news = append(news, e.Decision)
+		}
+	}
+	if err := markSeen(ctx, tx, x.ID, news); err != nil {
+		return "", "", err
+	}
 	var lines []string
 	if len(evs) > 0 {
 		repo := orDash(x.Repo)
@@ -1432,6 +1426,17 @@ func (s *Service) updates(ctx context.Context, tx pgx.Tx, x *session, typed bool
 			lines = append(lines, "[teamx]")
 		}
 		lines = append(lines, inbox...)
+	}
+	topic, err := s.hintLines(ctx, tx, x.ID, hints,
+		s.cfg.DigestChars-len(guard.Rule)-len(strings.Join(lines, "\n"))-len("[teamx]")-3)
+	if err != nil {
+		return "", "", err
+	}
+	if len(topic) > 0 {
+		if len(lines) == 0 {
+			lines = append(lines, "[teamx]")
+		}
+		lines = append(lines, topic...)
 	}
 	if len(lines) > 0 {
 		// the main rule right under the head: teammates' texts follow
@@ -1492,13 +1497,17 @@ func (s *Service) People(ctx context.Context) ([]api.Person, error) {
 	})
 }
 
-// Remember records a decision, finding or lesson.
+// Remember records a decision, finding or lesson, in place of those it supersedes, and returns the
+// current decisions of the repository that are close to it.
 func (s *Service) Remember(ctx context.Context, r api.RememberRequest) (api.RememberResponse, error) {
 	if err := checkActor(&r.Actor); err != nil {
 		return api.RememberResponse{}, err
 	}
 	var out api.RememberResponse
+	var current int64
+	repo := clip(r.Repo, 200)
 	err := s.tx(ctx, func(tx pgx.Tx) error {
+		out = api.RememberResponse{}
 		if err := s.canon(ctx, tx, &r.Actor, false); err != nil {
 			return err
 		}
@@ -1507,25 +1516,45 @@ func (s *Service) Remember(ctx context.Context, r api.RememberRequest) (api.Reme
 		if err != nil {
 			return err
 		}
-		out, err = s.remember(ctx, tx, r.Actor, clip(r.Repo, 200), clip(r.Task, 200), sid, r.Kind, r.Text)
+		k, err := s.remember(ctx, tx, r.Actor, repo, clip(r.Task, 200), sid, r.Kind, r.Text, r.Supersedes)
 		if err != nil {
 			return err
 		}
+		current = k.Current
+		out.ID, out.Stored, out.Superseded = k.ID, k.ID != 0, k.Replaced
+		if e := k.Existing; e != nil {
+			it := s.item(e, 0)
+			out.Existing = &it
+			out.Note = fmt.Sprintf("The same text is already recorded as #%d.", e.ID)
+			if !e.current() {
+				out.Note = fmt.Sprintf("NOT recorded: this text is decision #%d, which is %s. If it holds again, restore #%d; "+
+					"to go back to it from the decision that replaced it, record it with supersedes.", e.ID, statusText(e), e.ID)
+			}
+		}
 		return s.touchPerson(ctx, tx, r.Actor)
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// after the commit: the embedding API may take a while, and a failure here loses nothing
+	for _, d := range s.similar(ctx, knowledgeText(r.Text), repo, current) {
+		out.Similar = append(out.Similar, s.item(d, similarRunes))
+	}
+	if len(out.Similar) > 0 && out.Stored {
+		out.Note = strings.TrimSpace(out.Note + " Similar decisions are still current: if this one replaces any of them, record it again with supersedes=[their ids].")
+	}
+	return out, nil
 }
 
-func (s *Service) remember(ctx context.Context, tx pgx.Tx, a api.Actor, repo, task, sid, kind, text string) (api.RememberResponse, error) {
+func (s *Service) remember(ctx context.Context, tx pgx.Tx, a api.Actor, repo, task, sid, kind, text string, supersedes []int64) (recorded, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return api.RememberResponse{}, errf(http.StatusBadRequest, "text required")
+		return recorded{}, errf(http.StatusBadRequest, "text required")
 	}
 	if !slices.Contains(api.KnowledgeKinds, kind) {
 		kind = "decision"
 	}
-	id, err := s.addKnowledge(ctx, tx, a.Key(), a.Display(), repo, task, sid, kind, text, "")
-	return api.RememberResponse{ID: id, Stored: id != 0}, err
+	return s.addKnowledge(ctx, tx, newDecision{key: a.Key(), name: a.Display(), repo: repo, task: task, sid: sid, kind: kind, text: text, supersedes: supersedes})
 }
 
 // resolveUser maps a name, e-mail, e-mail local part or key to one known person.
@@ -1633,7 +1662,7 @@ func (s *Service) retrieve(ctx context.Context, q db, toUser, question, repo str
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := q.Query(ctx, "SELECT text FROM knowledge WHERE user_key=$1 AND duplicate_of IS NULL ORDER BY id DESC LIMIT 3", toUser)
+	rows, err := q.Query(ctx, "SELECT text FROM knowledge WHERE user_key=$1 AND "+knowledgeActive+" ORDER BY id DESC LIMIT 3", toUser)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1651,6 +1680,30 @@ func (s *Service) retrieve(ctx context.Context, q db, toUser, question, repo str
 			seen[text] = true
 			sources = append(sources, api.Source{Source: source, Text: clip(oneLine(text, askSourceRunes*2), askSourceRunes)})
 		}
+	}
+	var written []string // while decisions held that may not hold now
+	if card != nil {
+		written = append(written, card.Goal, card.Plan, card.Progress)
+	}
+	for _, h := range hits {
+		written = append(written, h.Text)
+	}
+	for _, h := range near {
+		written = append(written, h.Text)
+	}
+	if err := withoutRetired(ctx, q, toUser, written); err != nil {
+		return nil, nil, err
+	}
+	if card != nil {
+		card.Goal, card.Plan, card.Progress = written[0], written[1], written[2]
+		written = written[3:]
+	}
+	for i := range hits {
+		hits[i].Text = written[i]
+	}
+	near = slices.Clone(near)
+	for i := range near {
+		near[i].Text = written[len(hits)+i]
 	}
 	if card != nil && strings.TrimSpace(card.Goal+card.Plan+card.Progress) != "" {
 		add("card", fmt.Sprintf("repo: %s; task: %s; goal: %s; plan: %s; latest result: %s",
@@ -1704,7 +1757,7 @@ func (s *Service) Ask(ctx context.Context, r api.AskRequest) (api.AskResponse, e
 	var near []semHit
 	if !fyi && s.cfg.Embed.enabled() {
 		if to, _, err := s.resolveUser(ctx, s.pool, r.ToUser); err == nil { // the transaction reports the error
-			near = s.semantic(ctx, question, "", to, askMaxSources)
+			near = s.semantic(ctx, question, "", to, askMaxSources, false)
 		}
 	}
 	var out api.AskResponse
@@ -2009,9 +2062,12 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 		if settles {
 			text := fmt.Sprintf("Agreed (%s, %s): %s — %s", fromName, toName, clip(oneLine(question, 2*agreedRunes), agreedRunes),
 				clip(oneLine(answer, 2*agreedRunes), agreedRunes))
-			if entry.DecisionID, err = s.addKnowledge(ctx, tx, to, toName, repo, task, sid, "decision", text, "agreement"); err != nil {
+			k, err := s.addKnowledge(ctx, tx, newDecision{key: to, name: toName, repo: repo, task: task, sid: sid, kind: "decision",
+				text: text, origin: "agreement"})
+			if err != nil {
 				return err
 			}
+			entry.DecisionID = k.ID
 			out.Agreed = true
 			report := "Tell your operator in one line what you agreed on and with whom. "
 			if r.Initiator == api.ByAgent {
@@ -2022,7 +2078,7 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 				"It settles only how you do your own task; it is not your operator's permission for anything else."
 		}
 		if withdraws {
-			if err := s.dropAgreement(ctx, tx, r.QuestionID, answers, sid, to, toName, repo, task); err != nil {
+			if err := s.dropAgreement(ctx, tx, r.QuestionID, answers, sid, to, toName, task); err != nil {
 				return err
 			}
 			out.Withdrawn = true
@@ -2066,9 +2122,9 @@ func (s *Service) passToOperator(ctx context.Context, q db, id int64, user, sess
 	return err
 }
 
-// dropAgreement removes the decision that the standing acceptance among answers left, also
-// from the handoff of the session that accepted; the feed says so to those who saw it.
-func (s *Service) dropAgreement(ctx context.Context, tx pgx.Tx, question int64, answers []api.Answer, sid, user, name, repo, task string) error {
+// dropAgreement hides the decision that the standing acceptance among answers left; the feed says
+// so to those who saw it.
+func (s *Service) dropAgreement(ctx context.Context, tx pgx.Tx, question int64, answers []api.Answer, sid, user, name, task string) error {
 	// the accepting answer no longer answers anything (see retrieve); the new one is added next
 	if _, err := tx.Exec(ctx, "DELETE FROM docs WHERE source='answer' AND ref=$1", fmt.Sprint(question)); err != nil {
 		return err
@@ -2079,17 +2135,16 @@ func (s *Service) dropAgreement(ctx context.Context, tx pgx.Tx, question int64, 
 			id = a.DecisionID
 		}
 	}
-	var text string
-	err := tx.QueryRow(ctx, `WITH k AS (DELETE FROM knowledge WHERE id=$1 RETURNING id, kind, text, session_id),
-		d AS (DELETE FROM docs USING k WHERE docs.source=k.kind AND docs.ref=k.id::text),
-		h AS (UPDATE handoffs SET decisions=array_remove(decisions, k.text) FROM k WHERE handoffs.session_id=k.session_id)
-		SELECT text FROM k`, id).Scan(&text)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // the same decision was recorded before by someone else: it stays theirs
-	} else if err != nil {
+	locked, err := lockDecisions(ctx, tx, []int64{id})
+	d := locked[id]
+	if err != nil || d == nil || d.Hidden {
+		return err // none: the same decision was recorded before by someone else, and stays theirs
+	}
+	by := newDecision{key: user, name: name, sid: sid}
+	if err := s.hideDecision(ctx, tx, by, d, fmt.Sprintf("the agreement of message #%d was taken back", question)); err != nil {
 		return err
 	}
-	_, err = s.addEvent(ctx, tx, sid, user, name, repo, task, "knowledge", "[no longer agreed] "+text, nil)
+	_, err = s.addEvent(ctx, tx, sid, user, name, d.Repo, task, "knowledge", "[no longer agreed] "+d.Text, map[string]any{"knowledge_id": id})
 	return err
 }
 
@@ -2400,6 +2455,9 @@ func (s *Service) Sweep(ctx context.Context) error {
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE inbox SET status='expired' WHERE status IN ('pending','delivered')
 		AND expires_at < now()`); err != nil {
+		return err
+	}
+	if _, err := s.pool.Exec(ctx, "DELETE FROM knowledge_seen WHERE ts < now() - make_interval(secs => $1)", seenRetention.Seconds()); err != nil {
 		return err
 	}
 	if _, err := s.pool.Exec(ctx, "DELETE FROM client_events WHERE ts < now() - interval '7 days'"); err != nil {

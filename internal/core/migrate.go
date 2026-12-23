@@ -534,6 +534,105 @@ BEGIN
   RETURN NULL;
 END $f$;
 `},
+	{16, "decisions: replacement, hiding, history; what a session has been shown", `
+-- superseded_by: the decision that replaced this one; hidden_at: taken out of every list. Both
+-- are undone by a restore; nothing is deleted. A server older than this migration deletes a
+-- withdrawn agreement: what it had replaced is then current again, and its history goes with it
+ALTER TABLE knowledge ADD COLUMN IF NOT EXISTS superseded_by bigint REFERENCES knowledge(id) ON DELETE SET NULL;
+ALTER TABLE knowledge ADD COLUMN IF NOT EXISTS hidden_at timestamptz;
+CREATE INDEX IF NOT EXISTS knowledge_superseded ON knowledge(superseded_by) WHERE superseded_by IS NOT NULL;
+CREATE INDEX IF NOT EXISTS knowledge_duplicate ON knowledge(duplicate_of) WHERE duplicate_of IS NOT NULL;
+
+-- one row per change of a decision: edit | supersede | hide | restore. user_key is the key the
+-- change was made under (people.alias_of names the person after a merge); old_key is the
+-- normalised text before an edit, so that a session quoting it does not record it again;
+-- other_id is the replacement (supersede)
+CREATE TABLE IF NOT EXISTS knowledge_history(
+  id            bigserial PRIMARY KEY,
+  knowledge_id  bigint NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+  ts            timestamptz NOT NULL DEFAULT now(),
+  repo          text NOT NULL DEFAULT '',
+  user_key      text NOT NULL,
+  user_name     text NOT NULL DEFAULT '',
+  session_id    text NOT NULL DEFAULT '',
+  action        text NOT NULL,
+  old_text      text NOT NULL DEFAULT '',
+  new_text      text NOT NULL DEFAULT '',
+  old_key       text NOT NULL DEFAULT '',
+  other_id      bigint REFERENCES knowledge(id) ON DELETE SET NULL,
+  reason        text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS knowledge_history_of ON knowledge_history(knowledge_id, id);
+CREATE INDEX IF NOT EXISTS knowledge_history_repo ON knowledge_history(repo, id);
+CREATE INDEX IF NOT EXISTS knowledge_history_other ON knowledge_history(other_id) WHERE other_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS knowledge_history_key ON knowledge_history(repo, old_key) WHERE action = 'edit';
+
+-- decisions a session's teamx block has shown: each is shown to a session once
+CREATE TABLE IF NOT EXISTS knowledge_seen(
+  session_id    text NOT NULL,
+  knowledge_id  bigint NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+  ts            timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, knowledge_id)
+);
+CREATE INDEX IF NOT EXISTS knowledge_seen_of ON knowledge_seen(knowledge_id);
+CREATE INDEX IF NOT EXISTS knowledge_seen_ts ON knowledge_seen(ts);
+
+-- as in migration 10, and: when both keys recorded the same decision, everything that refers to
+-- the copy that goes (replacements, duplicates, history, what sessions were shown) refers to the
+-- one that stays
+CREATE OR REPLACE FUNCTION teamx_merge_person(k text, p text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE d record; o knowledge%ROWTYPE;
+BEGIN
+  IF k IS NULL OR p IS NULL OR k = p THEN
+    RETURN;
+  END IF;
+  INSERT INTO people(user_key) VALUES (p) ON CONFLICT DO NOTHING;
+  UPDATE people SET alias_of = p WHERE (user_key = k OR alias_of = k) AND user_key <> p;
+  UPDATE people SET alias_of = NULL WHERE user_key = p AND alias_of IS NOT NULL;
+  UPDATE events SET user_key = p WHERE user_key = k
+    AND (session_id = '' OR session_id IN (SELECT id FROM sessions WHERE user_key = k));
+  UPDATE transcripts SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE touches SET user_key = p, orig_user_key = COALESCE(orig_user_key, user_key)
+    WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE handoffs SET user_key = p WHERE session_id IN (SELECT id FROM sessions WHERE user_key = k);
+  UPDATE sessions SET user_key = p, orig_user_key = COALESCE(orig_user_key, k) WHERE user_key = k;
+  -- the same decision recorded under both keys: the primary's copy stays
+  FOR d IN SELECT kk.* FROM knowledge kk WHERE kk.user_key = k AND EXISTS
+      (SELECT 1 FROM knowledge x WHERE x.user_key = p AND x.repo = kk.repo AND x.text = kk.text) ORDER BY kk.id LOOP
+    SELECT * INTO o FROM knowledge x WHERE x.user_key = p AND x.repo = d.repo AND x.text = d.text;
+    -- d again: an earlier turn of the loop may have changed what it refers to
+    SELECT * INTO d FROM knowledge x WHERE x.id = d.id;
+    IF d.superseded_by IS NULL AND d.hidden_at IS NULL AND d.duplicate_of IS NULL THEN
+      -- one copy was current: the decision is
+      UPDATE knowledge SET superseded_by = NULL, hidden_at = NULL, duplicate_of = NULL WHERE id = o.id;
+      INSERT INTO docs(user_key, repo, source, ref, text) SELECT p, o.repo, o.kind, o.id::text, o.text
+        WHERE NOT EXISTS (SELECT 1 FROM docs x WHERE x.source = o.kind AND x.ref = o.id::text);
+    ELSE
+      -- the chain of replacements from o may lead through d: skip d in it, or it would be a ring
+      IF EXISTS (WITH RECURSIVE c(id) AS (SELECT o.superseded_by UNION
+          SELECT x.superseded_by FROM knowledge x JOIN c ON x.id = c.id) SELECT 1 FROM c WHERE c.id = d.id) THEN
+        UPDATE knowledge SET superseded_by = d.superseded_by,
+          hidden_at = CASE WHEN d.superseded_by IS NULL THEN COALESCE(hidden_at, d.hidden_at, now()) ELSE hidden_at END
+          WHERE id = o.id;
+      END IF;
+      UPDATE knowledge SET duplicate_of = NULLIF(d.duplicate_of, o.id) WHERE id = o.id AND duplicate_of = d.id;
+    END IF;
+    UPDATE knowledge SET superseded_by = o.id WHERE superseded_by = d.id AND id <> o.id;
+    UPDATE knowledge SET duplicate_of = o.id WHERE duplicate_of = d.id AND id <> o.id;
+    UPDATE knowledge_history SET knowledge_id = o.id WHERE knowledge_id = d.id;
+    UPDATE knowledge_history SET other_id = o.id WHERE other_id = d.id;
+    INSERT INTO knowledge_seen(session_id, knowledge_id, ts) SELECT session_id, o.id, ts FROM knowledge_seen
+      WHERE knowledge_id = d.id ON CONFLICT DO NOTHING;
+    DELETE FROM docs x WHERE x.source = d.kind AND x.ref = d.id::text;
+    DELETE FROM knowledge WHERE id = d.id;
+  END LOOP;
+  UPDATE knowledge SET user_key = p, orig_user_key = COALESCE(orig_user_key, k) WHERE user_key = k;
+  UPDATE docs SET user_key = p, orig_user_key = COALESCE(orig_user_key, k) WHERE user_key = k;
+  UPDATE inbox SET to_user = p, orig_to_user = COALESCE(orig_to_user, k) WHERE to_user = k;
+  UPDATE inbox SET from_user = p, orig_from_user = COALESCE(orig_from_user, k) WHERE from_user = k;
+END
+$f$;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"
