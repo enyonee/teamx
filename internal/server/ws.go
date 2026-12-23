@@ -92,6 +92,9 @@ type hub struct {
 	svc   *core.Service
 	log   *slog.Logger
 	conns atomic.Int64
+	// wsSendQueue and wsWriteWait as they were when the hub was made
+	sendQueue int
+	writeWait time.Duration
 
 	mu       sync.Mutex
 	subs     map[*wsSub]struct{}
@@ -105,7 +108,7 @@ type hub struct {
 }
 
 func newHub(svc *core.Service, log *slog.Logger) *hub {
-	return &hub{svc: svc, log: log, subs: map[*wsSub]struct{}{}, byUser: map[string]map[*wsSub]struct{}{},
+	return &hub{svc: svc, log: log, sendQueue: wsSendQueue, writeWait: wsWriteWait, subs: map[*wsSub]struct{}{}, byUser: map[string]map[*wsSub]struct{}{},
 		feeds: map[*wsSub]struct{}{}, ready: make(chan struct{})}
 }
 
@@ -340,7 +343,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := &wsSub{session: strings.TrimSpace(q.Get("session")), repo: q.Get("repo"), prints: q.Get("prints") == "1",
 		inbox: topics["inbox"], feed: topics["feed"],
-		send: make(chan wsMsg, wsSendQueue), resync: make(chan struct{}, 1), slow: make(chan struct{})}
+		send: make(chan wsMsg, h.sendQueue), resync: make(chan struct{}, 1), slow: make(chan struct{})}
 	lastID := int64(-1)
 	if v := q.Get("last_id"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
@@ -392,7 +395,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	write := func(b []byte) bool {
-		wctx, cancel := context.WithTimeout(ctx, wsWriteWait)
+		wctx, cancel := context.WithTimeout(ctx, h.writeWait)
 		defer cancel()
 		return c.Write(wctx, websocket.MessageText, b) == nil
 	}
@@ -428,37 +431,17 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if sub.feed && lastID >= 0 {
-			for range 20 {
-				evs, err := h.svc.Feed(qctx, sub.repo, lastID, 500)
-				if err != nil {
-					h.log.Warn("push: feed catch-up failed", "err", err)
-					return false
-				}
-				if len(evs) == 0 {
-					break
-				}
-				b, _ := json.Marshal(core.PushFrame{Type: "feed", Events: evs})
-				if !write(b) {
-					return false
-				}
-				lastID = evs[len(evs)-1].ID
-				if len(evs) < 500 {
-					break
-				}
-			}
 			// events that committed while an older transaction elsewhere still runs are not
-			// listed yet, and their notifications came before this subscription: wait for them
-			for wait := 0; wait < 100; wait++ {
+			// listed yet, and their notifications came before this subscription: wait for them.
+			// Hidden is asked before the read: asked after it, an event that becomes visible in
+			// between would be neither read nor waited for. Out of time, the connection closes and
+			// the client comes back with its last_id; giving up here would lose the event.
+			for {
 				hidden, err := h.svc.FeedHidden(qctx, sub.repo, lastID)
-				if err != nil || !hidden {
-					break
+				var evs []core.FeedItem
+				if err == nil {
+					evs, err = h.svc.Feed(qctx, sub.repo, lastID, 500)
 				}
-				select {
-				case <-qctx.Done():
-					return false
-				case <-time.After(50 * time.Millisecond):
-				}
-				evs, err := h.svc.Feed(qctx, sub.repo, lastID, 500)
 				if err != nil {
 					h.log.Warn("push: feed catch-up failed", "err", err)
 					return false
@@ -469,6 +452,17 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 						return false
 					}
 					lastID = evs[len(evs)-1].ID
+				}
+				if len(evs) == 500 {
+					continue
+				}
+				if !hidden {
+					break
+				}
+				select {
+				case <-qctx.Done():
+					return false
+				case <-time.After(50 * time.Millisecond):
 				}
 			}
 		}
@@ -486,7 +480,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				pctx, cancel := context.WithTimeout(ctx, 2*wsWriteWait)
+				pctx, cancel := context.WithTimeout(ctx, 2*h.writeWait)
 				err := c.Ping(pctx)
 				cancel()
 				if err != nil {
