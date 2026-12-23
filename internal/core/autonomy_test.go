@@ -378,3 +378,17 @@ func TestAskFindsByMeaning(t *testing.T) {
 		t.Fatalf("without the API: %s", a)
 	}
 }
+
+// Only an agent's own acceptance is told to report in one line without the question blocks.
+func TestAgreementReportHint(t *testing.T) {
+	s := newSvc(t, core.Config{})
+	startAt(t, s, "a1", alice, repo, "feat-a")
+	startAt(t, s, "b1", bob, repo, "feat-b")
+	for who, want := range map[string]bool{api.ByAgent: true, api.ByOperator: false} {
+		id := askQ(t, s, api.AskRequest{Question: "who goes first, as " + who, Repo: repo, SessionID: "b1", Kind: api.KindAgreement, Initiator: api.ByAgent})
+		r := replyQ(t, s, api.ReplyRequest{QuestionID: id, Answer: "you do", Agreed: true, SessionID: "a1", Initiator: who})
+		if !r.Agreed || strings.Contains(r.Note, "Your whole report of it is one line") != want {
+			t.Fatalf("%s: %+v", who, r)
+		}
+	}
+}

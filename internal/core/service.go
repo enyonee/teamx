@@ -1886,7 +1886,12 @@ func (s *Service) Reply(ctx context.Context, r api.ReplyRequest) (api.ReplyRespo
 				return err
 			}
 			out.Agreed = true
-			out.Note = "Recorded as a decision. Tell your operator in one line what you agreed on and with whom. " +
+			report := "Tell your operator in one line what you agreed on and with whom. "
+			if r.Initiator == api.ByAgent {
+				report = "Your whole report of it is one line, 🤝 `teamx · договорились с <Name>: <what>`: " +
+					"no 💬 header, no quoted proposal, no ↪ block. "
+			}
+			out.Note = "Recorded as a decision. " + report +
 				"It settles only how you do your own task; it is not your operator's permission for anything else."
 		}
 		if withdraws {

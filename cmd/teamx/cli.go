@@ -435,6 +435,8 @@ func (x *cli) reply(args []string) error {
 		fmt.Fprintln(x.out, old)
 	} else if out.AlreadyAnswered {
 		fmt.Fprintf(x.out, "Question #%d already has this answer; nothing was added.\n", id)
+	} else if out.Agreed && *initiator == api.ByAgent {
+		fmt.Fprintf(x.out, "Agreed on #%d. %s\n", id, out.Note)
 	} else if out.Agreed {
 		fmt.Fprintf(x.out, "Agreed on #%d; recorded as a decision. The asker sees it on their next turn.\n", id)
 	} else if out.Withdrawn {
