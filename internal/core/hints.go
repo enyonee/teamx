@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/redact"
@@ -59,7 +60,7 @@ func (c HintConfig) withDefaults() HintConfig {
 		c.Margin = 0.08
 	}
 	if c.Share <= 0 {
-		c.Share = 0.3
+		c.Share = 0.2
 	}
 	if c.Wait <= 0 {
 		c.Wait = 400 * time.Millisecond
@@ -77,7 +78,7 @@ const (
 	cardWeight = 0.3
 	// hintWordsMargin is the allowance from the best match by words, as a share of it
 	hintWordsMargin = 0.6
-	hintCandidates  = 200
+	hintCandidates  = 60
 	digestDecisions = 3
 	seenRetention   = 90 * 24 * time.Hour
 )
@@ -216,8 +217,7 @@ func (s *Service) closest(ctx context.Context, q closeQuery) ([]*decision, error
 		}
 		for _, c := range byWords {
 			c.score = wordScore(words, card, hintWords(c.Text))
-			topics := append(textTopics(c.Text, q.repo), branchTopics(c.Task)...)
-			if slices.ContainsFunc(named, func(t string) bool { return slices.Contains(topics, t) }) {
+			if len(named) > 0 && names(c.decision, q.repo, named) {
 				literal = append(literal, c)
 			} else if !c.embedded && c.score >= s.cfg.Hints.Share {
 				near = append(near, c)
@@ -227,17 +227,18 @@ func (s *Service) closest(ctx context.Context, q closeQuery) ([]*decision, error
 	}
 	if q.vecs != nil {
 		vs := s.vectorSchema(ctx)
-		dist := func(p string) string {
-			return `(embedding OPERATOR(` + vs + `.<=>) ` + p + `::text::` + vs + `.vector)`
-		}
-		d, args := dist("$4"), []any{q.repo, q.session, q.exclude, vecText(q.vecs[0]), q.n + len(literal)}
+		// the vectors are read once, not per row
+		dist := func(col string) string { return `(embedding OPERATOR(` + vs + `.<=>) (SELECT ` + col + ` FROM q))` }
+		d, card := dist("t"), ""
 		if len(q.vecs) > 1 {
-			d = fmt.Sprintf("LEAST(%[1]s, %[3]g * %[1]s + %[4]g * %[2]s)", d, dist("$6"), 1-cardWeight, cardWeight)
-			args = append(args, vecText(q.vecs[1]))
+			d = fmt.Sprintf("LEAST(%[1]s, %[3]g * %[1]s + %[4]g * %[2]s)", d, dist("c"), 1-cardWeight, cardWeight)
+			card = vecText(q.vecs[1])
 		}
 		// compared exactly, not through the approximate index: a small repository is not missed
-		byMeaning, err := read(s.pool.Query(ctx, `SELECT * FROM (SELECT `+decisionCols+`, true, 1 - `+d+` AS score FROM knowledge
-			WHERE `+from+` AND embedding IS NOT NULL) k ORDER BY score DESC LIMIT $5`, args...))
+		byMeaning, err := read(s.pool.Query(ctx, `WITH q AS MATERIALIZED (SELECT $4::text::`+vs+`.vector AS t, NULLIF($6::text, '')::`+vs+`.vector AS c)
+			SELECT * FROM (SELECT `+decisionCols+`, true, 1 - `+d+` AS score FROM knowledge
+			WHERE `+from+` AND embedding IS NOT NULL) k ORDER BY score DESC LIMIT $5`,
+			q.repo, q.session, q.exclude, vecText(q.vecs[0]), q.n+len(literal), card))
 		if err != nil {
 			return nil, err
 		}
@@ -259,6 +260,12 @@ func (s *Service) closest(ctx context.Context, q closeQuery) ([]*decision, error
 		}
 	}
 	return out, nil
+}
+
+// names reports whether a decision names one of the cards or merge requests topics.
+func names(d *decision, repo string, topics []string) bool {
+	own := append(textTopics(d.Text, repo), branchTopics(d.Task)...)
+	return slices.ContainsFunc(topics, func(t string) bool { return slices.Contains(own, t) })
 }
 
 func cmpDesc(a, b float64) int {
@@ -367,7 +374,7 @@ func sameWord(a, b string) bool {
 	if len(a) > len(b) {
 		a, b = b, a
 	}
-	return a == b || len([]rune(a)) >= 4 && strings.HasPrefix(b, a)
+	return a == b || strings.HasPrefix(b, a) && utf8.RuneCountInString(a) >= 4
 }
 
 // hintLines returns the lines of the decisions ids for the block of session's prompt and records

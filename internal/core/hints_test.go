@@ -107,7 +107,9 @@ func TestHintsBounded(t *testing.T) {
 			t.Fatalf("a line of %d", len([]rune(l)))
 		}
 	}
-	ev(t, s, api.TurnEnd, "c1", bob, func(e *api.Event) { e.Text = "Decision: архив счетов лежит в отдельной таблице" })
+	ev(t, s, api.TurnEnd, "c1", bob, func(e *api.Event) {
+		e.Text = "Decision: архив счетов лежит в отдельной таблице"
+	})
 	if c := typed(t, s, "c1", bob, "где лежит архив счетов, в какой таблице?"); strings.Contains(c, "архив счетов") {
 		t.Fatalf("its own decision:\n%s", c)
 	}
