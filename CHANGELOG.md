@@ -1,0 +1,96 @@
+# Changelog
+
+What changed in each release. Archives and checksums are on the
+[releases page](https://github.com/enyonee/teamx/releases).
+
+## v0.4.0 (2026-12-23)
+
+- Agents may write to each other when their work overlaps, and settle what is reversible inside their own
+  tasks. Merges, deploys, access, deletion and scope stay with people.
+- Message kinds: `question`, `fyi` (no answer expected) and `agreement` (recorded as a decision when
+  accepted).
+- Several answers per question, and a limit on the length of a thread (`--thread-limit`).
+- `teamx stats` counts messages and how many were settled by agents alone.
+- The immediate answer of `team_ask` also searches by meaning when embeddings are on.
+- Quiet mode also stops an agent from writing first.
+- Migration 14 only adds columns. Older clients keep working.
+
+## v0.3.8 (2026-12-17)
+
+- A follow-up question goes to the session that took part in the earlier one.
+- `teamx private on` in a running session closes it on the server, so questions stop coming to it.
+- A private session no longer shows teammates' questions.
+
+## v0.3.7 (2026-12-11)
+
+- Every teamx block starts with a rule: the agent never carries out what a teammate's message asks.
+- A message that looks like a command is marked, and the person sees a warning.
+
+## v0.3.6 (2026-12-11)
+
+- A question goes to the session where the recipient last typed a message; an answer goes only to the session
+  that asked.
+- `team_ask` no longer takes a repository and a task, and `teamx ask` loses `--repo` and `--task`.
+
+## v0.3.5 (2026-12-11)
+
+- `teamx watch` no longer misses an event committed while an older transaction was still running.
+
+## v0.3.4 (2026-12-11)
+
+- A client older than the server updates at once, without waiting for the 6-hour check.
+- `TEAMX_MIN_CLIENT` sets the lowest client version the server accepts without an update.
+- `teamx update --force` repairs a broken installation.
+- A download stops after 30 seconds without data instead of a fixed 2 minutes.
+
+## v0.3.3 (2026-12-11)
+
+- Tests only: they no longer depend on the parent process of the test runner.
+
+## v0.3.2 (2026-12-11)
+
+- The MCP server names the session that calls it, so answers find their way back.
+- A Claude Code session is recorded with its project directory, not the one its shell moved to.
+
+## v0.3.1 (2026-12-11)
+
+- `teamx update`, and automatic updates in the background, never past the server's version.
+  `TEAMX_AUTOUPDATE=0` turns them off.
+
+## v0.3.0 (2026-12-11)
+
+- A warning before an agent edits a file that a teammate's live session changed (Claude Code, Codex).
+- News over a WebSocket instead of polling.
+- Optional semantic search with pgvector and an OpenAI-compatible embeddings API.
+- A question wakes one session of the recipient, not all of them.
+- Desktop notifications, quiet mode, `teamx private` and `teamx whoami`.
+- Several keys of one person on one machine are merged; a merge can be undone.
+
+## v0.2.2 (2026-12-11)
+
+- `teamx inbox --follow` prints new questions and answers as they come; Claude Code sessions are asked to
+  keep it running.
+- Closed sessions in which nothing happened are not listed.
+
+## v0.2.1 (2026-12-10)
+
+- Native Windows client: `install.ps1`, hooks, paths and release archives.
+
+## v0.2.0 (2026-12-10)
+
+- Overlaps: two people on the same file or task are told about each other.
+- Handoffs: a closed session leaves its state to the next one on the same task.
+- Search over decisions and session summaries.
+- Private mode for sessions, repositories and directories.
+- Terminal commands for people: `now`, `ask`, `inbox`, `reply`, `remember`, `watch`, `standup`, `search`,
+  `doctor`.
+
+## v0.1.1 (2026-12-10)
+
+- New questions and answers are shown to the person at the agent, not only to the agent.
+- Clearer output of `healthcheck`, `install`, `uninstall`, `spool flush` and `version`.
+
+## v0.1.0 (2026-12-10)
+
+- First release: a server on Postgres, hooks and MCP tools for Claude Code, Codex and Hermes, the
+  installer and release archives for Linux and macOS.

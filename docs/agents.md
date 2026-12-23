@@ -1,5 +1,7 @@
 # Agent compatibility
 
+[Documentation](README.md)
+
 teamx speaks one neutral event API (`session_start`, `prompt`, `subagent_done`, `turn_end`,
 `session_end`, `decision`, `touch`). Each agent gets a thin adapter that maps its native hooks onto
 these events, renders the server's answer back into the agent's native hook output, and wires
@@ -10,6 +12,19 @@ Versions the adapters were built against: Claude Code 2.1, Codex CLI 0.170.0, He
 
 Legend: **live** — verified with the real agent in a two-person session; **tests** — covered by
 tests on recorded or schema-shaped hook input; **n/a** — the agent has no such hook.
+
+## Status
+
+Claude Code, Codex and Hermes are supported through adapters.
+
+| Agent | Status |
+|---|---|
+| Claude Code | verified live in a two-person session (`SubagentStop` was not part of the latest run) |
+| Hermes | verified live in a two-person session (default profile; gateway and other profiles not verified) |
+| Codex | **not verified live**: covered by tests on schema-shaped hook input and the hook trust hash only |
+
+Where an agent has no native
+hook for an event, the MCP tools cover it. The exact tables are below.
 
 ## Capabilities at a glance
 
@@ -85,7 +100,7 @@ the session on its next prompt); other events are about the moment and are not k
 
 An overlap is another person's live session (status active, heartbeat within 15 min) in the
 same repository that changed the same file within `OverlapWindow` (8 h), or that works on the
-same task (default branches `main`, `master`, `develop`, `dev`, `trunk` are not tasks). Each
+same task (default branches `main`, `master`, `production`, `develop`, `dev`, `trunk` are not tasks). Each
 (session, other session, file) is shown once, both in the block (`Overlaps`) and as a notice.
 A live touch whose answer was lost (the hook timed out and spooled it) releases what that answer
 showed when the spool redelivers it, so the session sees those overlaps on its next prompt.
