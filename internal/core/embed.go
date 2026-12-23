@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/redact"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -213,8 +214,8 @@ func vecText(v []float32) string {
 	return b.String()
 }
 
-// embedText bounds what is sent for one row.
-func embedText(s string) string { return clip(s, 2000) }
+// embedText is what is sent to the API for one text: without secrets, bounded.
+func embedText(s string) string { return clip(redact.String(s), 2000) }
 
 // EmbedPending embeds decisions and session summaries that have no current embedding, at most
 // PerSweep texts, and drops auto-recorded decisions that repeat an earlier one by meaning.
@@ -266,10 +267,10 @@ func (s *Service) embedKnowledge(ctx context.Context, vs string, n int) (int, er
 	if err != nil || len(rs) == 0 {
 		return 0, err
 	}
-	texts := make([]string, len(rs))
+	texts, of := make([]string, len(rs)), make([]string, len(rs))
 	ids := make([]int64, len(rs))
 	for i, r := range rs {
-		texts[i], ids[i] = embedText(r.Text), r.ID
+		texts[i], of[i], ids[i] = embedText(r.Text), r.Text, r.ID
 	}
 	vecs, err := s.embed(ctx, texts)
 	if err != nil {
@@ -279,8 +280,9 @@ func (s *Service) embedKnowledge(ctx context.Context, vs string, n int) (int, er
 	for i, v := range vecs {
 		es[i] = vecText(v)
 	}
+	// a text edited meanwhile stays pending
 	if _, err := s.pool.Exec(ctx, `UPDATE knowledge k SET embedding = v.e::`+vs+`.vector
-		FROM unnest($1::bigint[], $2::text[]) v(id, e) WHERE k.id = v.id`, ids, es); err != nil {
+		FROM unnest($1::bigint[], $2::text[], $3::text[]) v(id, e, t) WHERE k.id = v.id AND k.text = v.t`, ids, es, of); err != nil {
 		return 0, err
 	}
 	for _, r := range rs {
@@ -305,7 +307,7 @@ func (s *Service) markDuplicateDecision(ctx context.Context, vs string, id int64
 		    AND o.ts > now() - make_interval(days => $2)
 		    AND (o.embedding OPERATOR(`+vs+`.<=>) k.embedding) < $3
 		  ORDER BY o.embedding OPERATOR(`+vs+`.<=>) k.embedding LIMIT 1) o
-		WHERE k.id=$1 AND k.origin='auto' AND k.duplicate_of IS NULL
+		WHERE k.id=$1 AND k.origin='auto' AND k.duplicate_of IS NULL AND k.superseded_by IS NULL AND k.hidden_at IS NULL
 		RETURNING k.id, k.kind)
 		DELETE FROM docs USING d WHERE docs.source=d.kind AND docs.ref=d.id::text`,
 		id, s.cfg.Embed.DedupDays, s.cfg.Embed.DedupDistance)
@@ -364,7 +366,7 @@ const queryEmbedTimeout = 800 * time.Millisecond
 // within SearchDistance; nil when semantic search is off or the API fails (full-text
 // search then stands alone). With user only that person's items are compared, exactly: the
 // approximate index would first pick the nearest of the whole team and could miss them.
-func (s *Service) semantic(ctx context.Context, query, repo, user string, n int) []semHit {
+func (s *Service) semantic(ctx context.Context, query, repo, user string, n int, replaced bool) []semHit {
 	if !s.cfg.Embed.enabled() {
 		return nil
 	}
@@ -384,15 +386,18 @@ func (s *Service) semantic(ctx context.Context, query, repo, user string, n int)
 	if user != "" {
 		order = "(" + dist + ") + 0" // not an index expression
 	}
-	rows, err := s.pool.Query(ctx, `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, `+dist+` AS d
-		  FROM knowledge WHERE embedding IS NOT NULL AND duplicate_of IS NULL AND ($3 = '' OR repo = $3)
+	rows, err := s.pool.Query(ctx, `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, `+dist+` AS d, 0::bigint AS by
+		  FROM knowledge WHERE embedding IS NOT NULL AND `+knowledgeActive+` AND ($3 = '' OR repo = $3)
 		    AND ($5 = '' OR user_key = $5) ORDER BY `+order+` LIMIT $2),
+		r AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, `+dist+` AS d, superseded_by AS by
+		  FROM knowledge WHERE $6 AND superseded_by IS NOT NULL AND embedding IS NOT NULL AND duplicate_of IS NULL AND hidden_at IS NULL
+		    AND ($3 = '' OR repo = $3) AND ($5 = '' OR user_key = $5) ORDER BY (`+dist+`) + 0 LIMIT $2),
 		s AS (SELECT 'session' AS kind, id, heartbeat_at AS ts, user_name, repo, task,
-		    'goal: ' || goal || ' | latest result: ' || progress AS text, `+dist+` AS d
+		    'goal: ' || goal || ' | latest result: ' || progress AS text, `+dist+` AS d, 0::bigint AS by
 		  FROM sessions WHERE embedding IS NOT NULL AND kind <> 'cron' AND ($3 = '' OR repo = $3)
 		    AND ($5 = '' OR user_key = $5) ORDER BY `+order+` LIMIT $2)
-		SELECT * FROM (SELECT * FROM k UNION ALL SELECT * FROM s) u WHERE d < $4 ORDER BY d`,
-		vecText(vecs[0]), n, repo, s.cfg.Embed.SearchDistance, user)
+		SELECT * FROM (SELECT * FROM k UNION ALL SELECT * FROM r UNION ALL SELECT * FROM s) u WHERE d < $4 ORDER BY by<>0, d`,
+		vecText(vecs[0]), n, repo, s.cfg.Embed.SearchDistance, user, replaced)
 	if err != nil {
 		slog.Warn("teamx: semantic search failed", "err", err)
 		return nil
@@ -411,13 +416,14 @@ type semHit struct {
 	User, Repo, Task string
 	Text             string
 	D                float64
+	ReplacedBy       int64
 }
 
 // rrfK is the constant of reciprocal rank fusion.
 const rrfK = 60
 
 // fuse merges full-text hits (in rank order) and semantic hits (nearest first) by reciprocal
-// rank fusion and keeps the best limit.
+// rank fusion and keeps the best limit, replaced decisions last.
 func (s *Service) fuse(fts []api.SearchHit, sem []semHit, limit int) []api.SearchHit {
 	type cand struct {
 		hit   api.SearchHit
@@ -445,9 +451,12 @@ func (s *Service) fuse(fts []api.SearchHit, sem []semHit, limit int) []api.Searc
 	now := s.now()
 	for i, x := range sem {
 		add(api.SearchHit{Kind: x.Kind, ID: x.ID, Snippet: clip(oneLine(x.Text, searchSnippetRunes*2), searchSnippetRunes),
-			User: x.User, Repo: x.Repo, Task: x.Task, TS: x.TS.UTC().Format(time.RFC3339), When: ago(now, x.TS)}, i)
+			User: x.User, Repo: x.Repo, Task: x.Task, TS: x.TS.UTC().Format(time.RFC3339), When: ago(now, x.TS), ReplacedBy: x.ReplacedBy}, i)
 	}
 	sort.SliceStable(all, func(i, j int) bool {
+		if a, b := all[i].hit.ReplacedBy != 0, all[j].hit.ReplacedBy != 0; a != b {
+			return b // replaced decisions last
+		}
 		if all[i].score != all[j].score {
 			return all[i].score > all[j].score
 		}

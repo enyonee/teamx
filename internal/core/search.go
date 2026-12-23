@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/redact"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -52,8 +53,10 @@ func tsquery(terms []string, op string) string {
 // summaries (goal, plan, latest result) in every repository, or in repo when given. Words
 // are AND-ed; when nothing contains all of them, any word matches. Ranking is ts_rank
 // weighted by recency; snippets come from ts_headline. With semantic search on (embed.go)
-// the nearest items by meaning are fused in by reciprocal rank fusion.
+// the nearest items by meaning are fused in by reciprocal rank fusion. Replaced decisions come
+// after everything else, with what replaced them; hidden ones are left out.
 func (s *Service) Search(ctx context.Context, query, repo string, limit int) (api.SearchResponse, error) {
+	query = redact.String(query) // clients do it too; the query goes to the embedding API
 	out := api.SearchResponse{Query: strings.TrimSpace(query), Hits: []api.SearchHit{}}
 	terms := searchTerms(query)
 	if len(terms) == 0 {
@@ -70,7 +73,7 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 	if s.cfg.Embed.enabled() {
 		n = min(limit*3, searchCandidates)
 		semc = make(chan []semHit, 1)
-		go func() { semc <- s.semantic(ctx, query, repo, "", n) }()
+		go func() { semc <- s.semantic(ctx, query, repo, "", n, true) }()
 	}
 	for _, op := range []string{" & ", " | "} {
 		if op == " | " && len(terms) == 1 {
@@ -97,7 +100,7 @@ func (s *Service) Search(ctx context.Context, query, repo string, limit int) (ap
 	} else if len(out.Hits) > limit {
 		out.Hits = out.Hits[:limit]
 	}
-	return out, nil
+	return out, s.markReplaced(ctx, out.Hits)
 }
 
 func (s *Service) search(ctx context.Context, tsq, repo string, limit int) ([]api.SearchHit, error) {
@@ -113,16 +116,18 @@ func (s *Service) search(ctx context.Context, tsq, repo string, limit int) ([]ap
 	// $1 is cast to tsquery rather than built by to_tsquery in FROM: the planner then sees a
 	// constant, estimates its selectivity and uses the GIN indexes. Plan per call
 	// (QueryExecModeExec): a generic plan ignores the selectivity too.
-	sql := `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, ` + strings.Replace(score, "%s", "ts", 1) + ` AS score
-	      FROM knowledge WHERE ` + where + ` AND duplicate_of IS NULL ORDER BY score DESC LIMIT $2),
+	sql := `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, ` + strings.Replace(score, "%s", "ts", 1) + ` AS score,
+	             COALESCE(superseded_by, 0) AS by
+	      FROM knowledge WHERE ` + where + ` AND duplicate_of IS NULL AND hidden_at IS NULL
+	      ORDER BY superseded_by IS NOT NULL, score DESC LIMIT $2),
 	s AS (SELECT 'session' AS kind, id, heartbeat_at AS ts, user_name, repo, task,
 	             'goal: ' || goal || ' | plan: ' || plan || ' | latest result: ' || progress AS text,
-	             ` + strings.Replace(score, "%s", "heartbeat_at", 1) + ` AS score
+	             ` + strings.Replace(score, "%s", "heartbeat_at", 1) + ` AS score, 0::bigint AS by
 	      FROM sessions WHERE ` + where + ` ORDER BY score DESC LIMIT $2),
-	top AS (SELECT * FROM (SELECT * FROM k UNION ALL SELECT * FROM s) u ORDER BY score DESC, ts DESC LIMIT $3)
+	top AS (SELECT * FROM (SELECT * FROM k UNION ALL SELECT * FROM s) u ORDER BY by<>0, score DESC, ts DESC LIMIT $3)
 	SELECT kind, id, ts, user_name, repo, task,
-	       ts_headline('simple', text, $1::tsquery, 'StartSel=«,StopSel=»,MaxWords=40,MinWords=12,MaxFragments=2,FragmentDelimiter= … ')
-	FROM top ORDER BY score DESC, ts DESC`
+	       ts_headline('simple', text, $1::tsquery, 'StartSel=«,StopSel=»,MaxWords=40,MinWords=12,MaxFragments=2,FragmentDelimiter= … '), by
+	FROM top ORDER BY by<>0, score DESC, ts DESC`
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -132,7 +137,7 @@ func (s *Service) search(ctx context.Context, tsq, repo string, limit int) ([]ap
 		var h api.SearchHit
 		var ts time.Time
 		var snippet string
-		err := r.Scan(&h.Kind, &h.ID, &ts, &h.User, &h.Repo, &h.Task, &snippet)
+		err := r.Scan(&h.Kind, &h.ID, &ts, &h.User, &h.Repo, &h.Task, &snippet, &h.ReplacedBy)
 		h.Snippet = clip(oneLine(snippet, searchSnippetRunes*2), searchSnippetRunes)
 		h.TS = ts.UTC().Format(time.RFC3339)
 		h.When = ago(now, ts)

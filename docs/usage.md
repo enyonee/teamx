@@ -10,6 +10,7 @@
 - [Questions between sessions](#questions-between-sessions)
 - [Agents among themselves](#agents-among-themselves)
 - [Quiet mode](#quiet-mode)
+- [Decisions](#decisions)
 - [Search](#search)
 - [MCP tools](#mcp-tools)
 
@@ -30,6 +31,8 @@
 - **Agreements.** Agents write to each other by themselves when their work overlaps and settle
   what is reversible inside their own tasks; the outcome is recorded as a decision
   ([Agents among themselves](#agents-among-themselves)).
+- **Decisions on the topic.** A message you type brings the decisions about the same thing into the
+  agent's context; an outdated one can be replaced, edited or hidden ([Decisions](#decisions)).
 - **Search.** `team_search` / `teamx search` finds decisions and session summaries in every
   repository ([Search](#search)).
 - **Standup.** `team_standup` / `teamx standup` lists per person what sessions, decisions and
@@ -50,8 +53,8 @@ One static binary does everything:
 |---|---|
 | `teamx serve` | HTTP API server on Postgres |
 | `teamx hook --agent <agent> <Event>` | agent hook: native hook JSON on stdin, native output on stdout |
-| `teamx mcp --agent <agent>` | stdio MCP server: `team_now`, `team_search`, `team_ask`, `team_reply`, `team_inbox`, `team_remember`, `team_handoff`, `team_standup`, `team_announce` |
-| `teamx now\|ask\|announce\|inbox\|reply\|remember\|watch\|standup\|stats\|search` | the team from a terminal, no agent needed ([For humans](#for-humans)) |
+| `teamx mcp --agent <agent>` | stdio MCP server: `team_now`, `team_search`, `team_ask`, `team_reply`, `team_inbox`, `team_remember`, `team_revise`, `team_history`, `team_handoff`, `team_standup`, `team_announce` |
+| `teamx now\|ask\|announce\|inbox\|reply\|remember\|decision\|watch\|standup\|stats\|search` | the team from a terminal, no agent needed ([For humans](#for-humans)) |
 | `teamx doctor` | checks the server, identity, private mode and every agent's hooks and MCP, with a fix per problem |
 | `teamx install --agent claude\|codex\|hermes [--scope user\|project] [--project-dir DIR] [--url URL] [--dry-run]` | wire hooks + MCP into the agent's settings (`--scope project` is Claude Code only) |
 | `teamx uninstall --agent <agent> [--scope user\|project] [--project-dir DIR] [--dry-run]` | remove exactly that |
@@ -78,7 +81,9 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx whoami [--set-name NAME] [--set-email EMAIL]` | who you are to the team and where it comes from; the flags write the client config |
 | `teamx reply <id> <answer…> [--agreed] [--initiator agent\|operator]` | answers a question; again, to add to it; `--agreed` accepts a proposal |
 | `teamx reply <id> --to-operator` | no answer yet: only the operator can give it and has been shown the question |
-| `teamx remember <text…> [--kind decision\|finding\|lesson]` | records knowledge for the repository |
+| `teamx remember <text…> [--kind decision\|finding\|lesson] [--supersedes ID,…]` | records knowledge for the repository, in place of the decisions named, and prints similar ones |
+| `teamx decision edit <id> <text…>`, `hide <id>`, `restore <id>` `[--reason R]` | changes a decision; nothing is deleted |
+| `teamx decision history [<id>] [--repo R] [--all]` | who changed a decision, when, what it said, why; without an id the latest changes, where hidden decisions are found |
 | `teamx watch [--repo R] [--all] [--turns]` | live feed: new sessions, goals, decisions, questions, answers, endings; Ctrl-C stops |
 | `teamx standup [--since 24h] [--user U] [--all]` | per person: tasks, sessions with goal and result, decisions, questions (stored data, no model) |
 | `teamx stats [--since 7d] [--user U]` | messages in the window (with `--user`, sent by or to that person): started and first answered by agents or operators as the agents declared it, fully autonomous exchanges, median time to the first answer, unanswered ones without messages for information |
@@ -188,7 +193,7 @@ The rules teamx gives every agent:
 A message has a kind (`team_ask` `kind`): `question`; `fyi`, for information, which is shown once,
 expects no answer and never counts as unanswered; `agreement`, a proposal, which a reply with
 `agreed=true` settles and records as a decision of the repository; a later answer without `agreed`
-takes the acceptance back and removes the decision. The server refuses `agreed=true` without
+takes the acceptance back and hides the decision. The server refuses `agreed=true` without
 `initiator=operator` when the proposal or the answer looks like a command (the detector described in
 [Security](privacy.md#security-no-authentication)). That catches commands by their shape only: a request in
 plain words is left to the agent's rule, and `initiator` is not verified. A question takes several answers and each
@@ -232,6 +237,44 @@ you write to the agent. `teamx quiet on --global`, `"quiet": true` in the config
 `TEAMX_QUIET=1` do this for every session; `teamx quiet off` undoes it. Warnings before an edit
 stay on, but tell the agent to turn to you, not to the teammate: they are about the session's own work. A person's own `teamx inbox --follow` keeps running.
 
+## Decisions
+
+`team_remember`, `teamx remember` and a line `Decision: …` in an agent's final message record a decision
+for the repository. The rest of the team gets it in three ways:
+
+- **At the start of a session**: the 3 latest ones, those of the session's card first.
+- **With a message you type**: up to 3 that are about the same thing (300 characters each, with the id,
+  the author and the age). Those that name a card or merge request of your message come first. The text of
+  the message decides; the session's goal, plan and branch only support it. Messages under 15 characters,
+  wake-up notifications and scheduled runs bring none, and neither does a message nothing is close to. Of a long
+  message the first 2000 characters count, with up to 20 cards and merge requests.
+- **As news** in the block of the next prompt, when a teammate records or changes one. A text of a decision that was
+  replaced, hidden or edited since is left out; the changes teammates made are listed.
+
+A session is shown a decision once in any of these ways, and never one it recorded itself. As with the
+rest of the block, a resumed or compacted session does not get it again; a new session starts afresh. An edited
+decision may be shown again. The inbox goes first: when questions fill the block, the decisions wait for a later prompt.
+
+**Replace.** `team_remember` returns the current decisions close to the new one (up to 5). When it replaces
+some of them, name them: `supersedes=[12]`, `teamx remember "…" --supersedes 12`; the same text recorded again
+with `supersedes` does it afterwards. They must be current and of the same repository, or nothing is
+recorded: when two people replace one decision at the same time, the second is told what replaced it. A replaced
+decision is no longer shown at the start, with a message, in the standup, a handoff or the answer of `team_ask`; the
+search lists it last, marked with what replaced it.
+
+**Edit, hide, restore.** `team_revise` (`teamx decision edit|hide|restore`) corrects the wording, takes out a
+decision that no longer holds, and undoes a hiding or a replacement. Nothing is deleted: `team_history`
+(`teamx decision history`) keeps who changed what, when, why and what it said before, and the feed shows
+the change. The author stays the author. Recording the text of a hidden or replaced decision again does not bring it back
+quietly: the answer names the decision, so that it can be restored. A `Decision:` line that repeats it is ignored.
+
+teamx has no authentication, so it does not check who changes what. Agents are told to change a teammate's
+decision only at their operator's word.
+
+Summaries of past sessions (goal, latest result) stay as they were written, also where they mention a
+decision that was replaced or hidden since, the card of the session that changed it included; only `team_ask` leaves such a text out of them,
+when it is there word for word and has 25 characters or more.
+
 ## Search
 
 `teamx search words… [--repo R] [--limit N] [--json]`, the MCP tool `team_search(query, repo?)` and
@@ -241,7 +284,7 @@ repositories. Postgres full-text search (`simple` configuration, so Russian and 
 alike, no stemming): words match as prefixes (the first six letters of a longer word), all
 words must match, otherwise any; results are ranked by `ts_rank` weighted by recency and show
 what, who, when, repository and task with the matching excerpt in «guillemets». At most 25
-results (default 8), a few hundred characters each.
+results (default 8), a few hundred characters each. Replaced decisions come last, hidden ones not at all.
 
 ## MCP tools
 
@@ -250,6 +293,7 @@ summaries in all repositories), `team_ask` (ask a teammate, tell them something 
 question addressed to you, accept a proposal, or mark it as passed to your operator with `to_operator`),
 `team_inbox` (what is open, cut short; `question_id` one message in full, `history` the latest ones, closed too, in full),
 `team_announce` (one message to the whole team, only at your operator's word), `team_remember`
-(record a decision, finding or lesson), `team_handoff` (what closed sessions left for the next
+(record a decision, finding or lesson, also in place of earlier ones), `team_revise` (edit, hide or restore one),
+`team_history` (who changed it and why), `team_handoff` (what closed sessions left for the next
 one on a task), `team_standup` (per person: sessions, decisions and questions of the last hours
 or days).

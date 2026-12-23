@@ -3,6 +3,27 @@
 What changed in each release. Archives and checksums are on the
 [releases page](https://github.com/enyonee/teamx/releases).
 
+## v0.5.0 (2026-12-23)
+
+- A message you type brings up to 3 decisions of the repository on the same topic into the agent's context,
+  each once per session; the ones that name the card of the message come first. When nothing is close, nothing
+  is added. It works by words without embeddings and by meaning with them; an embeddings API that
+  is slow delays a prompt by at most 1 s (`--hint-wait`) and is left alone for a minute after three failures in a row.
+- The session-start digest lists 3 decisions instead of 6, those of the session's card first, with their ids.
+- `team_remember` / `teamx remember` returns similar current decisions and takes `supersedes`: the decisions
+  replaced leave the digest, the prompts and `team_ask`, and come last in the search, marked with what
+  replaced them.
+- `team_revise` / `teamx decision edit|hide|restore` changes a decision, `team_history` / `teamx decision
+  history` shows who changed what and why. Nothing is deleted: a withdrawn agreement is hidden now, too.
+- Recording the text of a replaced or hidden decision again says so instead of reporting a duplicate.
+- The news of a prompt no longer shows a text of a decision that was replaced, hidden or edited since.
+- Editing a decision brings back the ones that were set aside as repetitions of its old text.
+- The server removes secrets from a text before it cuts it, and from search queries, also for clients that do not.
+- `teamx search` prints the ids of decisions.
+- With embeddings on, the server now also sends prompts and the session's goal, plan and branch to the
+  embeddings API.
+- Migration 16 only adds columns and tables. v0.4.1 clients keep working.
+
 ## v0.4.1 (2026-12-23)
 
 - A question only a person can answer can be marked as passed to them (`team_reply` with

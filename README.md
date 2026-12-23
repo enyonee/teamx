@@ -47,7 +47,8 @@ with **Claude Code**, **Codex** and **Hermes**, and people can read the same dat
   merges, deploys and deletions are left to people.
 - **Hands work over.** A closed session leaves its goal, result, decisions and changed files to the
   next session on the same task.
-- **Remembers decisions.** `teamx search` finds decisions and session summaries in every
+- **Remembers decisions.** A message about something the team has decided brings that decision along; an
+  outdated one is replaced, not piled up. `teamx search` finds decisions and session summaries in every
   repository; `teamx standup` lists what each person's sessions did.
 
 The server calls no language model. [All features and commands](docs/usage.md)

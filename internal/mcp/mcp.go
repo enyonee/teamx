@@ -1,6 +1,6 @@
 // Package mcp is a stdio MCP server (JSON-RPC 2.0, newline-delimited) with the team tools:
 // team_now, team_search, team_ask, team_reply, team_inbox, team_remember, team_handoff,
-// team_standup, team_announce. It is agent-neutral: any agent that speaks MCP over stdio can use it.
+// team_standup, team_announce, team_revise, team_history. It is agent-neutral: any agent that speaks MCP over stdio can use it.
 package mcp
 
 import (
@@ -31,6 +31,9 @@ var Version = "dev"
 
 var initiatorArg = map[string]any{"type": "string", "enum": api.Initiators,
 	"description": "agent: you write this by yourself; operator: your operator asked you to or gave the text"}
+
+// othersRule: teamx does not check who may change a decision; the agent is told.
+const othersRule = "A decision a teammate recorded: replace, edit or hide it only when your operator told you to; your own you may yourself."
 
 var tools = []map[string]any{
 	{"name": "team_now",
@@ -95,10 +98,28 @@ var tools = []map[string]any{
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"question_id": map[string]any{"type": "integer"}, "history": map[string]any{"type": "boolean"}}}},
 	{"name": "team_remember",
-		"description": "Record a decision, finding or lesson in the team's shared knowledge for this repository.",
+		"description": "Record a decision, finding or lesson in the team's shared knowledge for this repository. Returns the " +
+			"current decisions close to it. If it replaces some of them, pass their ids in supersedes (or record the same text " +
+			"again with them): sessions then see only the new one. " + othersRule,
 		"inputSchema": map[string]any{"type": "object", "required": []string{"text"},
 			"properties": map[string]any{"text": map[string]any{"type": "string"},
+				"supersedes": map[string]any{"type": "array", "items": map[string]any{"type": "integer"},
+					"description": "ids of the decisions of this repository that this one replaces"},
 				"kind": map[string]any{"type": "string", "enum": api.KnowledgeKinds}}}},
+	{"name": "team_revise",
+		"description": "Change a recorded decision by its id: edit (text is the whole new text; for the same decision worded " +
+			"better or corrected), hide (it no longer holds and nothing replaces it) or restore (undo a hide or a replacement). " +
+			"Nothing is deleted: team_history keeps who changed what and why, and the team sees the change. " + othersRule,
+		"inputSchema": map[string]any{"type": "object", "required": []string{"id", "action", "reason"},
+			"properties": map[string]any{"id": map[string]any{"type": "integer"},
+				"action": map[string]any{"type": "string", "enum": api.ReviseActions},
+				"text":   map[string]any{"type": "string"},
+				"reason": map[string]any{"type": "string"}}}},
+	{"name": "team_history",
+		"description": "History of a decision by its id: who changed it, when, what it said before and after, why, what replaced " +
+			"it. Without id: the latest changes in a repository (default: the current one), where hidden decisions are found.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+			"id": map[string]any{"type": "integer"}, "repo": map[string]any{"type": "string"}}}},
 	{"name": "team_handoff",
 		"description": "What the latest closed sessions on a task left for the next one: goal, latest result, plan, " +
 			"decisions and files changed (newest first). Default: the current task and repository.",
@@ -109,7 +130,7 @@ var tools = []map[string]any{
 // teamData marks the tools whose results carry what teammates' agents reported; those are
 // framed as data so that text written by anyone on the network is not taken as instructions.
 var teamData = map[string]bool{"team_now": true, "team_search": true, "team_ask": true, "team_inbox": true, "team_handoff": true, "team_standup": true,
-	"team_announce": true}
+	"team_announce": true, "team_remember": true, "team_revise": true, "team_history": true}
 
 const (
 	dataOpen     = "<teamx-team-data>"
@@ -120,7 +141,7 @@ const (
 )
 
 // writes marks the tools that publish something about the person; a private session has them off.
-var writes = map[string]bool{"team_ask": true, "team_reply": true, "team_remember": true, "team_announce": true}
+var writes = map[string]bool{"team_ask": true, "team_reply": true, "team_remember": true, "team_announce": true, "team_revise": true}
 
 // Server answers MCP requests on behalf of the person working in Cwd.
 type Server struct {
@@ -268,6 +289,11 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 		Agreed           bool    `json:"agreed"`
 		ToOperator       bool    `json:"to_operator"`
 		History          bool    `json:"history"`
+		ID               flexInt `json:"id"`
+		Action           string  `json:"action"`
+		Reason           string  `json:"reason"`
+
+		Supersedes []flexInt `json:"supersedes"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -292,7 +318,7 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 		}
 		if why != "" {
 			return nil, fmt.Errorf("%s is off: this session is private (%s); nothing is sent to the team. "+
-				"Reading (team_now, team_search, team_inbox) works; to share, work in a non-private session", name, why)
+				"Reading (team_now, team_search, team_history, team_inbox) works; to share, work in a non-private session", name, why)
 		}
 	}
 	// secrets are scrubbed before anything leaves the machine, as in the hooks
@@ -371,9 +397,37 @@ func (s *Server) call(name string, raw json.RawMessage) (any, error) {
 	case "team_inbox":
 		return Inbox(ctx, s.Client, actor.Key(), int64(args.QuestionID), args.History)
 	case "team_remember":
+		var ids []int64
+		for _, id := range args.Supersedes {
+			ids = append(ids, int64(id))
+		}
 		var out api.RememberResponse
 		err := s.Client.Do(ctx, "POST", "/v1/remember", api.RememberRequest{Actor: actor, Repo: repo,
-			Task: ident.Task(s.Cwd), SessionID: session, Kind: args.Kind, Text: redact.String(args.Text)}, &out)
+			Task: ident.Task(s.Cwd), SessionID: session, Kind: args.Kind, Text: redact.String(args.Text), Supersedes: ids}, &out)
+		if w := out.Unsupported(ids); err == nil && w != "" {
+			out.Note = w
+		}
+		return out, err
+	case "team_revise":
+		var out api.ReviseResponse
+		err := s.Client.Do(ctx, "POST", "/v1/knowledge", api.ReviseRequest{Actor: actor, ID: int64(args.ID), Action: args.Action,
+			Text: redact.String(args.Text), Reason: redact.String(args.Reason), Task: ident.Task(s.Cwd), SessionID: session}, &out)
+		if client.NoRoute(err) {
+			err = errors.New(api.OldNoRevise)
+		}
+		return out, err
+	case "team_history":
+		q := url.Values{}
+		if args.ID != 0 {
+			q.Set("id", strconv.FormatInt(int64(args.ID), 10))
+		} else if q.Set("repo", args.Repo); args.Repo == "" {
+			q.Set("repo", repo)
+		}
+		var out api.HistoryResponse
+		err := s.Client.Do(ctx, "GET", "/v1/knowledge?"+q.Encode(), nil, &out)
+		if client.NoRoute(err) {
+			err = errors.New(api.OldNoRevise)
+		}
 		return out, err
 	case "team_handoff":
 		task, r := args.Task, args.Repo

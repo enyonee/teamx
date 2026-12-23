@@ -10,7 +10,7 @@ func TestMigrationsOrdered(t *testing.T) {
 			t.Fatalf("migration #%d has version %d, want %d", i, m.version, i+1)
 		}
 	}
-	if len(migrations) != 15 {
-		t.Fatalf("got %d migrations, want 15", len(migrations))
+	if len(migrations) != 16 {
+		t.Fatalf("got %d migrations, want 16", len(migrations))
 	}
 }

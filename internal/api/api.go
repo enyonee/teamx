@@ -331,13 +331,112 @@ type RememberRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	Kind      string `json:"kind,omitempty"`
 	Text      string `json:"text"`
+	// Supersedes: ids of current decisions of the same repository that this one replaces.
+	Supersedes []int64 `json:"supersedes,omitempty"`
 }
 
-// RememberResponse reports whether the text was stored (false for an exact duplicate).
+// RememberResponse reports whether the text was stored (false when it was recorded before).
 type RememberResponse struct {
 	ID     int64 `json:"id,omitempty"`
 	Stored bool  `json:"stored"`
+	// Existing is the decision with this text that was there before; its Status may be replaced or
+	// hidden: the text is then not current.
+	Existing *KnowledgeItem `json:"existing,omitempty"`
+	// Superseded are the decisions this one replaced.
+	Superseded []int64 `json:"superseded,omitempty"`
+	// Similar are the current decisions of the repository close to this one, closest first.
+	Similar []KnowledgeItem `json:"similar,omitempty"`
+	Note    string          `json:"note,omitempty"`
 }
+
+// Unsupported says that a server older than this client recorded the decision without replacing
+// anything, else "" (a server that knows supersedes always names what it replaced).
+func (r RememberResponse) Unsupported(supersedes []int64) string {
+	if len(supersedes) == 0 || len(r.Superseded) > 0 {
+		return ""
+	}
+	return "The teamx server is older than this client and cannot replace decisions: this one was recorded, the earlier ones are still listed as current."
+}
+
+// Status of a decision: only a current one is shown to sessions.
+const (
+	StatusCurrent   = "current"
+	StatusReplaced  = "replaced"
+	StatusHidden    = "hidden"
+	StatusDuplicate = "duplicate"
+)
+
+// KnowledgeItem is a decision, finding or lesson.
+type KnowledgeItem struct {
+	ID      int64  `json:"id"`
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
+	User    string `json:"user"` // who recorded it
+	UserKey string `json:"user_key"`
+	Repo    string `json:"repo"`
+	Task    string `json:"task,omitempty"`
+	When    string `json:"when"`
+	TS      string `json:"ts"`
+	Status  string `json:"status"`
+	// ReplacedBy is the decision that replaced this one; Replaces those it replaced (History only).
+	ReplacedBy  int64   `json:"replaced_by,omitempty"`
+	Replaces    []int64 `json:"replaces,omitempty"`
+	DuplicateOf int64   `json:"duplicate_of,omitempty"`
+}
+
+// Changes of a decision; ActionReplace comes from RememberRequest.Supersedes.
+const (
+	ActionEdit    = "edit"
+	ActionHide    = "hide"
+	ActionRestore = "restore"
+	ActionReplace = "replace"
+)
+
+// ReviseActions are the actions of a ReviseRequest.
+var ReviseActions = []string{ActionEdit, ActionHide, ActionRestore}
+
+// ReviseRequest edits (Text is the new text), hides or restores a decision.
+type ReviseRequest struct {
+	Actor     Actor  `json:"actor"`
+	ID        int64  `json:"id"`
+	Action    string `json:"action"`
+	Text      string `json:"text,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Task      string `json:"task,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// ReviseResponse is the decision after the change; Changed is false when it already was so.
+type ReviseResponse struct {
+	Decision KnowledgeItem `json:"decision"`
+	Changed  bool          `json:"changed"`
+	Note     string        `json:"note,omitempty"`
+}
+
+// KnowledgeChange is one change of a decision: who, when, what it said before and after, why.
+type KnowledgeChange struct {
+	DecisionID int64  `json:"decision_id"`
+	Action     string `json:"action"` // edit | replace | hide | restore
+	User       string `json:"user"`
+	UserKey    string `json:"user_key"`
+	Repo       string `json:"repo"`
+	When       string `json:"when"`
+	TS         string `json:"ts"`
+	Before     string `json:"before"`
+	After      string `json:"after,omitempty"`
+	ReplacedBy int64  `json:"replaced_by,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// HistoryResponse is returned by GET /v1/knowledge: a decision with its changes, oldest first, or
+// (without Decision) the latest changes in a repository, newest first.
+type HistoryResponse struct {
+	Decision *KnowledgeItem    `json:"decision,omitempty"`
+	Changes  []KnowledgeChange `json:"changes"`
+}
+
+// OldNoRevise is what a client says when an older server has no /v1/knowledge.
+const OldNoRevise = "the teamx server is older than this client and has no history of decisions: nothing was changed"
 
 // SessionCard is one session in the team view.
 type SessionCard struct {
@@ -379,6 +478,8 @@ type SearchHit struct {
 	Task    string `json:"task,omitempty"`
 	When    string `json:"when"`
 	TS      string `json:"ts"`
+	// ReplacedBy is the decision that replaced this one (the snippet says so too); such hits come last.
+	ReplacedBy int64 `json:"replaced_by,omitempty"`
 }
 
 // SearchResponse is returned by GET /v1/search.

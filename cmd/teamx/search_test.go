@@ -34,7 +34,7 @@ func TestSearchCommand(t *testing.T) {
 		t.Fatalf("search --json: %v\n%s", err, out)
 	}
 	out, err = e.run(t, "search", "zebra", "--repo", "github.com/acme/app")
-	if err != nil || !strings.Contains(out, "[decision] Alice") || !strings.Contains(out, "«zebra»") {
+	if err != nil || !strings.Contains(out, "[decision #1] Alice") || !strings.Contains(out, "«zebra»") {
 		t.Fatalf("search: %v\n%s", err, out)
 	}
 	if _, err := e.run(t, "search", "--json"); err == nil || !strings.Contains(err.Error(), "usage: teamx search") {
