@@ -13,7 +13,8 @@ agent MCP tools (team_now, team_ask, ...) ---------------+
 ```
 
 Each adapter maps the agent's native hooks to neutral events. At session start the server
-returns a short digest of what teammates are doing; on every prompt only what changed since.
+returns a short digest of what teammates are doing; on every prompt only what changed since, and
+the [decisions](usage.md#decisions) the prompt is about.
 `team_ask` needs no LLM on the server: it returns the stored summaries, decisions and
 transcript fragments that match the question, and the asking agent composes the answer. The
 question also lands in the teammate's session, so a live answer can follow.
@@ -30,12 +31,14 @@ original response is replayed; the same id with other content is `409`).
 | `POST /v1/events` | event → `{"context": "..."}` to inject |
 | `GET /v1/now?repo=&task=` | session cards; a closed session in which nothing happened (opened and closed without a prompt) is not listed, here or in the digest and the standup |
 | `GET /v1/people` | known teammates |
-| `GET /v1/search?q=&repo=&limit=` | full-text search over decisions/findings/lessons and session summaries, all repositories unless `repo` is given |
+| `GET /v1/search?q=&repo=&limit=` | full-text search over decisions/findings/lessons and session summaries, all repositories unless `repo` is given; a replaced decision has `replaced_by` and comes last |
 | `POST /v1/precheck` | files about to be edited → teammates' live sessions that changed them recently |
 | `POST /v1/ask` | ask a teammate: stored-context answer now, live answer later; optional `kind`, `initiator` |
 | `POST /v1/reply` | answer a question, or add an answer; optional `agreed`, `initiator`; `to_operator` without an answer |
 | `POST /v1/announce` | one message for information to the whole team (`initiator` must be `operator`) → whom it reached |
-| `POST /v1/remember` | record a decision / finding / lesson |
+| `POST /v1/remember` | record a decision / finding / lesson; optional `supersedes` (ids it replaces: `404` unknown, `400` another repository or itself, `409` already replaced or hidden; then nothing is recorded). Answer: `stored`, `id`, `existing` (the same text recorded before, with its `status`), `superseded`, `similar` (up to 5), `note` |
+| `POST /v1/knowledge` | change a decision: `{"actor":…,"id":12,"action":"edit"\|"hide"\|"restore","text":…,"reason":…}` → `decision`, `changed`, `note` |
+| `GET /v1/knowledge?id=` | a decision with its changes, oldest first; `?repo=` instead: the latest 20 changes, newest first |
 | `GET /v1/inbox?user=` | questions to and from a person, the latest 20 each way; `&view=open` only what is open, cut short; `&id=N` one message in full |
 | `GET /v1/ws` | WebSocket: news of the inbox or the feed as it commits (`teamx inbox --follow`, `teamx watch`) |
 | `GET /v1/feed?repo=&since_id=&limit=` | events after a cursor; `?tail=N` the newest N |

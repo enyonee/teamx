@@ -48,7 +48,8 @@ working directory, repository and branch, and excerpts of
 the conversation (your prompts and the agent's text, without tool calls and their output; see
 [Transcripts](agents.md#transcripts)), with your name, e-mail and host name. All of it is stored in
 your Postgres. If you turn on [semantic search](configuration.md#semantic-search), the server also
-sends decisions, session summaries, search queries and questions to the embeddings API you configured.
+sends decisions, session summaries, search queries, questions and the prompts you type (15 characters or more, the first 2000,
+with the goal, plan and branch of the session) to the embeddings API you configured; `--hints 0` keeps the prompts out.
 
 ## Private mode
 
@@ -59,7 +60,7 @@ its team block does not show them and it gets no inbox follow hint, because it c
 they wait for the person's next non-private session. A session made private while it runs is
 closed for the server (one event with the session id and the person, nothing about the work), so
 questions go to another session, and its inbox follow command stops. `team_ask`, `team_reply`,
-`team_announce` and `team_remember`, like `teamx ask`, `reply`, `announce` and `remember` run in that directory, answer with an
+`team_announce`, `team_remember` and `team_revise`, like `teamx ask`, `reply`, `announce`, `remember` and `decision edit|hide|restore` run in that directory, answer with an
 explicit error that names the reason. A private session's edits are not reported either,
 whatever repository the files are in; a public session's edits of files in a private
 repository or directory are dropped, the rest of the same edit is reported. `teamx doctor`
