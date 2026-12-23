@@ -19,10 +19,33 @@ const na = `(?:[^\p{L}\p{N}_]|$)` // non-word char or end
 // sentence stating "we decided / agreed ...". A quoted line ("> ...") is not a decision.
 var decisionRx = regexp.MustCompile(
 	`(?im)^[ \t*_#-]*(?:\*\*)?(?:decision|decided|agreed|решение|решили|решено|договорились)(?:\*\*)?\s*:(?:\*\*)?\s*(.{15,})$` +
-		`|^[^\n]*` + nb + `(?:we decided|we agreed|decided to|agreed to|решили|договорились)` + na + `[^\n]{10,}$`)
+		`|^[^\n]*` + nb + `(?:we decided|we agreed|decided to|agreed to|decided not to|agreed not to|решили|договорились)` + na + `[^\n]{10,}$`)
 
 // decisionSkip: meta lines about recording decisions are not decisions themselves.
 var decisionSkip = regexp.MustCompile(`(?i)team_remember|recorded|записан|«Decision: …»|"Decision: …"`)
+
+// A negated decision word ("not decided", "не договорились") says nothing was settled. It
+// counts only when it is the line's first decision word: "Decided not to merge" and
+// "Решили не трогать X" negate the content, not the decision.
+const negated = `(?:(?:not|never|\p{L}*n['’]t)\s+(?:(?:yet|been|finally|actually)\s+)*(?:decided|agreed)` +
+	`|no\s+decision|не\s+(?:(?:ещё|еще|пока|окончательно)\s+)?(?:договорились|решили|решено))` + na
+
+var (
+	negatedRx      = regexp.MustCompile(`(?i)` + nb + negated)
+	decisionWordRx = regexp.MustCompile(`(?i)` + nb + `(?:decided|agreed|решили|решено|договорились)` + na)
+	// labelRx and labelNegatedRx: after a label only a negation that opens the text counts,
+	// so "Decision: show a hint when there is no decision" is still recorded.
+	labelRx        = regexp.MustCompile(`(?i)^(?:decision|decided|agreed|решение|решили|решено|договорились)(?:\*\*)?\s*:(?:\*\*)?\s*`)
+	labelNegatedRx = regexp.MustCompile(`(?i)^(?:(?:we|have|has|so far|still|мы|пока|ещё|еще|ни о ч[её]м)[\s,]+)*` + negated)
+)
+
+func isNegatedDecision(line string) bool {
+	if label := labelRx.FindString(line); label != "" {
+		return labelNegatedRx.MatchString(line[len(label):])
+	}
+	loc := negatedRx.FindStringIndex(line)
+	return loc != nil && !decisionWordRx.MatchString(line[:loc[0]])
+}
 
 var planRx = regexp.MustCompile(`(?is)` + nb + `(?:plan|план)\s*:\s*\n?(.+?)(?:\n\s*\n|$)`)
 
@@ -117,7 +140,7 @@ func extractDecisions(msg string) []string {
 	var out []string
 	for _, m := range decisionRx.FindAllString(prose(msg), -1) {
 		line := strings.Trim(strings.TrimSpace(m), " -*#>_")
-		if line == "" || decisionSkip.MatchString(line) {
+		if line == "" || decisionSkip.MatchString(line) || isNegatedDecision(line) {
 			continue
 		}
 		out = append(out, line)
