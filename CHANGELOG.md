@@ -11,6 +11,7 @@ What changed in each release. Archives and checksums are on the
 - A question without an answer after 2 hours is put before the person once more, once.
 - A question goes to the session working on the same card, merge request or branch, then to one in the
   asker's repository, then to the last one used. A sleeping session hands it over after 15 minutes.
+- A Hermes agent woken by its background command is not taken for a message from its operator.
 - `teamx announce` and `team_announce` send one message to the whole team, at a person's word only.
 - Messages for information wait 30 days to be shown.
 - `teamx now` names each client's version; `teamx inbox` and `team_inbox` list only what is open.

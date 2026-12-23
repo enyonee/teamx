@@ -39,6 +39,7 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/client"
 	"github.com/enyonee/teamx/internal/redact"
+	"github.com/enyonee/teamx/internal/wake"
 )
 
 const excerptRunes = 30_000
@@ -287,7 +288,11 @@ func historyExcerpt(history []json.RawMessage) string {
 		if json.Unmarshal(raw, &m) != nil {
 			continue
 		}
-		if line := transcriptLine(m.Role, text(m.Content)); line != "" {
+		body := text(m.Content)
+		if m.Role == "user" && wake.Up("hermes", body) {
+			continue
+		}
+		if line := transcriptLine(m.Role, body); line != "" {
 			out = append(out, line)
 		}
 	}

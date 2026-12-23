@@ -20,18 +20,18 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/guard"
 	"github.com/enyonee/teamx/internal/redact"
+	"github.com/enyonee/teamx/internal/wake"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	liveWindow         = 15 * time.Minute
-	recentHours        = 24
-	transcriptLimit    = 40_000
-	notificationPrefix = "<task-notification>"
-	maxQuestionRunes   = 8_000
-	maxAnswerRunes     = 32_000
+	liveWindow       = 15 * time.Minute
+	recentHours      = 24
+	transcriptLimit  = 40_000
+	maxQuestionRunes = 8_000
+	maxAnswerRunes   = 32_000
 	// inboxShown, inboxQuestionRunes and inboxAnswerRunes cap the inbox in an agent's
 	// context: items per section and runes per question or answer; inboxNoteReserve is kept
 	// for the closing "more in team_inbox" line
@@ -662,7 +662,8 @@ func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Eve
 	}
 	text := redact.String(ev.Text)
 	goal, plan, kind := x.Goal, x.Plan, x.Kind
-	if strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimLeft(text, " \t\n"), notificationPrefix) {
+	woke := wake.Up(x.Agent, text)
+	if strings.TrimSpace(text) != "" && !woke {
 		if goal == "" {
 			goal = clip(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0], 300)
 		}
@@ -678,8 +679,7 @@ func (s *Service) prompt(ctx context.Context, tx pgx.Tx, ev *api.Event) (api.Eve
 	}
 	// a message the person typed makes this session the addressee of their next question (see
 	// target.go); a wake-up notification or a scheduled run does not
-	typed := strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimLeft(text, " \t\n"), notificationPrefix) &&
-		kind != "cron"
+	typed := strings.TrimSpace(text) != "" && !woke && kind != "cron"
 	if _, err := tx.Exec(ctx, `UPDATE sessions SET turns=turns+1, goal=$2, plan=$3, kind=$4, heartbeat_at=now(),
 		status='active', ended_at=NULL, waiting_since=NULL,
 		last_prompt_at=CASE WHEN $5 THEN now() ELSE last_prompt_at END WHERE id=$1`, x.ID, goal, plan, kind, typed); err != nil {
