@@ -175,6 +175,31 @@ func TestInboxFollowNetworkErrors(t *testing.T) {
 }
 
 // Teammates' names and texts lose control characters (terminal escapes, NUL, BEL) and line breaks.
+// Every answer of a question is its own item (the first keeps the key of older clients); a message
+// for information asks for no answer; a proposal says how to accept it.
+func TestFollowKinds(t *testing.T) {
+	joined := "one\n\ntwo"
+	many := q(2, "alice@example.com", "carol@example.com", "?", "answered", &joined)
+	many.Answers = []api.Answer{{TS: "2026-01-02T10:00:00Z", Text: "one"}, {TS: "2026-01-02T11:00:00Z", Text: "two"}}
+	fyi := q(3, "bob@example.com", "alice@example.com", "renamed the key", "pending", nil)
+	fyi.Kind = api.KindFYI
+	deal := q(4, "bob@example.com", "alice@example.com", "I go first", "pending", nil)
+	deal.Kind = api.KindAgreement
+	evs := map[string]followEvent{}
+	for _, ev := range followEvents(map[string][]core.InboxItem{"to_me": {fyi, deal}, "from_me": {many}}) {
+		evs[ev.key] = ev
+	}
+	if len(evs) != 4 || !strings.Contains(evs["a2"].line, ": one   (") || !strings.Contains(evs["a2.2"].line, ": two   (") {
+		t.Fatalf("answers: %+v", evs)
+	}
+	if ev := evs["q3"]; ev.question || !strings.Contains(ev.line, "no answer needed") || strings.Contains(ev.line, "teamx reply") {
+		t.Fatalf("fyi: %+v", ev)
+	}
+	if ev := evs["q4"]; !ev.question || !strings.Contains(ev.line, "proposal #4") || !strings.Contains(ev.line, "--agreed") {
+		t.Fatalf("proposal: %+v", ev)
+	}
+}
+
 func TestFollowLinesSanitized(t *testing.T) {
 	ans := "ok\x07\x00 done"
 	evs := followEvents(map[string][]core.InboxItem{

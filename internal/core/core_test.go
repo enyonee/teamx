@@ -96,7 +96,7 @@ func TestFullFlow(t *testing.T) {
 	d = ev(t, s, api.SessionStart, "b2", bob, nil).Context
 	for _, want := range []string{"Alice (alice@example.com; claude session a1", "goal: Move the store to pgx",
 		"plan: 1. schema 2. queries", "latest result: Done with the schema.", "subagent result: Explore: found 3 call sites",
-		"Decision: use pgx v5 for the store layer", "team_ask(to_user, question)"} {
+		"Decision: use pgx v5 for the store layer", "team_ask(to_user, question, kind)"} {
 		if !strings.Contains(d, want) {
 			t.Fatalf("digest lacks %q:\n%s", want, d)
 		}
@@ -126,12 +126,12 @@ func TestFullFlow(t *testing.T) {
 	if err != nil || r.AlreadyAnswered {
 		t.Fatal(r, err)
 	}
-	r, err = s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: ask.QuestionID, Answer: "changed my mind"})
+	r, err = s.Reply(ctx, api.ReplyRequest{Actor: alice, QuestionID: ask.QuestionID, Answer: long})
 	if err != nil || !r.AlreadyAnswered {
-		t.Fatal("first answer must stand", r, err)
+		t.Fatal("a repeated answer must not be added", r, err)
 	}
 	got := ev(t, s, api.Prompt, "b2", bob, func(e *api.Event) { e.Text = "next" }).Context
-	if !strings.Contains(got, "END-OF-ANSWER") || strings.Contains(got, "changed my mind") {
+	if !strings.Contains(got, "END-OF-ANSWER") || strings.Count(got, "END-OF-ANSWER") != 1 {
 		t.Fatalf("live answer missing or truncated (%d chars):\n%s", len(got), got)
 	}
 	if again := ev(t, s, api.Prompt, "b2", bob, func(e *api.Event) { e.Text = "more" }).Context; strings.Contains(again, "END-OF-ANSWER") {
@@ -402,7 +402,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		ids = append(ids, r.QuestionID)
 	}
 	up := ev(t, s, api.Prompt, "b0", bob, func(e *api.Event) { e.Text = "hi" }).Context
-	if len(up) > 3200 || !strings.Contains(up, "team_inbox") || !strings.Contains(up, "question 29") {
+	if len(up) > 4200 || !strings.Contains(up, "team_inbox") || !strings.Contains(up, "question 29") {
 		t.Fatalf("updates inbox unbounded: %d bytes:\n%.600s", len(up), up)
 	}
 	// b0 closes; questions asked meanwhile go to the next session, whose digest lists them
@@ -414,7 +414,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		}
 	}
 	d := ev(t, s, api.SessionStart, "b1", bob, nil).Context
-	if len(d) > 3200 || !strings.Contains(d, "more questions to you") || !strings.Contains(d, "team_inbox") {
+	if len(d) > 4200 || !strings.Contains(d, "more questions to you") || !strings.Contains(d, "team_inbox") {
 		t.Fatalf("digest inbox unbounded: %d bytes:\n%.600s", len(d), d)
 	}
 	for _, id := range ids[:10] {
@@ -423,7 +423,7 @@ func TestInboxBoundedInContext(t *testing.T) {
 		}
 	}
 	up = ev(t, s, api.Prompt, "a0", alice, func(e *api.Event) { e.Text = "hi" }).Context
-	if len(up) > 3200 || !strings.Contains(up, "team_inbox") {
+	if len(up) > 4200 || !strings.Contains(up, "team_inbox") {
 		t.Fatalf("outcomes unbounded: %d bytes:\n%.600s", len(up), up)
 	}
 }

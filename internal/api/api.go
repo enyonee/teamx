@@ -29,6 +29,26 @@ var EventTypes = []string{SessionStart, Prompt, SubagentDone, TurnEnd, SessionEn
 // Knowledge kinds accepted by Decision events and /v1/remember.
 var KnowledgeKinds = []string{"decision", "finding", "lesson"}
 
+// Message kinds (AskRequest.Kind). An empty kind (older clients) is a question.
+const (
+	KindQuestion  = "question"  // waits for an answer
+	KindFYI       = "fyi"       // for information: no answer is expected, it never counts as unanswered
+	KindAgreement = "agreement" // a proposal: a reply with Agreed records it as a decision
+)
+
+// MessageKinds lists the kinds team_ask takes.
+var MessageKinds = []string{KindQuestion, KindFYI, KindAgreement}
+
+// Who started a message or an answer, as the sending agent declares it (Initiator). Nothing
+// checks it; empty (older clients, a missing argument) means unknown and is never guessed.
+const (
+	ByAgent    = "agent"    // the agent decided to write by itself
+	ByOperator = "operator" // the agent's operator asked for it or gave the text
+)
+
+// Initiators lists the values Initiator takes besides empty.
+var Initiators = []string{ByAgent, ByOperator}
+
 // Actor identifies a person working through an agent on a host.
 type Actor struct {
 	Name  string `json:"name"`
@@ -140,6 +160,9 @@ type AskRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	// ParentQuestionID links a question asked while answering another one (loop protection).
 	ParentQuestionID int64 `json:"parent_question_id,omitempty"`
+	// Kind is one of MessageKinds (empty: a question); Initiator one of Initiators or empty.
+	Kind      string `json:"kind,omitempty"`
+	Initiator string `json:"initiator,omitempty"`
 }
 
 // Source is one piece of stored context found for a question.
@@ -173,14 +196,58 @@ type ReplyRequest struct {
 	// SessionID is the answering session, when the client knows it (the answer event is
 	// recorded as its).
 	SessionID string `json:"session_id,omitempty"`
+	// Agreed accepts the proposal of an agreement: it is recorded as a decision.
+	Agreed bool `json:"agreed,omitempty"`
+	// Initiator is one of Initiators or empty.
+	Initiator string `json:"initiator,omitempty"`
 }
 
-// ReplyResponse confirms a reply. The first answer stands: AlreadyAnswered is true when the
-// question had an answer before this call, which is then left unchanged.
+// ReplyResponse confirms a reply. A question takes several answers; AlreadyAnswered is true when
+// this very text was already stored (a retry), and nothing was added.
 type ReplyResponse struct {
 	OK              bool  `json:"ok"`
 	QuestionID      int64 `json:"question_id"`
 	AlreadyAnswered bool  `json:"already_answered,omitempty"`
+	// Answers counts the answers of the question, this one included.
+	Answers int `json:"answers,omitempty"`
+	// Agreed: this reply settled the proposal, recorded as a decision.
+	Agreed bool   `json:"agreed,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+// Answer is one answer to a question.
+type Answer struct {
+	TS        string `json:"ts"` // RFC 3339
+	Text      string `json:"text"`
+	Initiator string `json:"initiator,omitempty"`
+}
+
+// Declared counts messages or answers by who started them, as the agents declared it.
+type Declared struct {
+	Agent    int `json:"agent"`
+	Operator int `json:"operator"`
+	Unknown  int `json:"unknown"`
+}
+
+// StatsResponse is the answer of GET /v1/stats: the messages sent in the window (with User: by
+// or to that person). Who started what is what the agents declared, not something teamx verified.
+type StatsResponse struct {
+	Since    string `json:"since"` // RFC 3339 start of the window
+	User     string `json:"user,omitempty"`
+	Messages int    `json:"messages"`
+	FYI      int    `json:"fyi"`
+	// StartedDeclared covers every message; the numbers below leave out messages for information.
+	StartedDeclared  Declared `json:"started_declared"`
+	Answered         int      `json:"answered"`
+	AnsweredDeclared Declared `json:"answered_declared"` // by the first answer
+	// Autonomous: started by an agent and first answered by an agent.
+	Autonomous int `json:"autonomous"`
+	Agreed     int `json:"agreed"`
+	// MedianAnswerSeconds is the median time to the first answer; nil without answers.
+	MedianAnswerSeconds *float64 `json:"median_answer_seconds"`
+	// Unanswered has no answer yet; StillOpen of them have not expired.
+	Unanswered int `json:"unanswered"`
+	StillOpen  int `json:"still_open"`
 }
 
 // RememberRequest records a decision, finding or lesson.

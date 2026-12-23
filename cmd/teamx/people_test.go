@@ -125,8 +125,8 @@ func TestPeopleCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustHave(t, out, "Answered question #1")
-	out, _ = e.run(t, "reply", "1", "again")
-	mustHave(t, out, "already has an answer")
+	out, _ = e.run(t, "reply", "1", "pgx v5, see store/db.go")
+	mustHave(t, out, "already has this answer")
 	if _, err := e.run(t, "reply", "abc", "x"); err == nil {
 		t.Fatal("bad id must fail")
 	}

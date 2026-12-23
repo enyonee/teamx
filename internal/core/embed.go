@@ -362,8 +362,9 @@ const queryEmbedTimeout = 800 * time.Millisecond
 
 // semantic returns the decisions and sessions nearest to query by meaning, nearest first,
 // within SearchDistance; nil when semantic search is off or the API fails (full-text
-// search then stands alone).
-func (s *Service) semantic(ctx context.Context, query, repo string, n int) []semHit {
+// search then stands alone). With user only that person's items are compared, exactly: the
+// approximate index would first pick the nearest of the whole team and could miss them.
+func (s *Service) semantic(ctx context.Context, query, repo, user string, n int) []semHit {
 	if !s.cfg.Embed.enabled() {
 		return nil
 	}
@@ -379,13 +380,19 @@ func (s *Service) semantic(ctx context.Context, query, repo string, n int) []sem
 		return nil
 	}
 	dist := `embedding OPERATOR(` + vs + `.<=>) $1::text::` + vs + `.vector`
+	order := dist
+	if user != "" {
+		order = "(" + dist + ") + 0" // not an index expression
+	}
 	rows, err := s.pool.Query(ctx, `WITH k AS (SELECT kind, id::text AS id, ts, user_name, repo, task, text, `+dist+` AS d
-		  FROM knowledge WHERE embedding IS NOT NULL AND duplicate_of IS NULL AND ($3 = '' OR repo = $3) ORDER BY `+dist+` LIMIT $2),
+		  FROM knowledge WHERE embedding IS NOT NULL AND duplicate_of IS NULL AND ($3 = '' OR repo = $3)
+		    AND ($5 = '' OR user_key = $5) ORDER BY `+order+` LIMIT $2),
 		s AS (SELECT 'session' AS kind, id, heartbeat_at AS ts, user_name, repo, task,
 		    'goal: ' || goal || ' | latest result: ' || progress AS text, `+dist+` AS d
-		  FROM sessions WHERE embedding IS NOT NULL AND kind <> 'cron' AND ($3 = '' OR repo = $3) ORDER BY `+dist+` LIMIT $2)
+		  FROM sessions WHERE embedding IS NOT NULL AND kind <> 'cron' AND ($3 = '' OR repo = $3)
+		    AND ($5 = '' OR user_key = $5) ORDER BY `+order+` LIMIT $2)
 		SELECT * FROM (SELECT * FROM k UNION ALL SELECT * FROM s) u WHERE d < $4 ORDER BY d`,
-		vecText(vecs[0]), n, repo, s.cfg.Embed.SearchDistance)
+		vecText(vecs[0]), n, repo, s.cfg.Embed.SearchDistance, user)
 	if err != nil {
 		slog.Warn("teamx: semantic search failed", "err", err)
 		return nil

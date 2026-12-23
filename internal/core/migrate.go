@@ -488,6 +488,21 @@ END $f$;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_prompt_at timestamptz;
 CREATE INDEX IF NOT EXISTS sessions_user_prompt ON sessions(user_key, last_prompt_at DESC);
 `},
+	{14, "message kinds, several answers per question, threads, who started a message", `
+-- kind: question | fyi | agreement
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'question';
+-- agent | operator as the client declared it; '' unknown (all earlier rows)
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS initiator text NOT NULL DEFAULT '';
+-- every answer, oldest first: [{ts, text, initiator}]; answer holds all their texts joined. Empty
+-- for a question answered before this migration, until its next answer
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS answers jsonb NOT NULL DEFAULT '[]'::jsonb;
+-- how many of them the asking session has seen
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS answers_seen integer NOT NULL DEFAULT 0;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS agreed_at timestamptz;
+-- the first message of the thread; NULL for that message itself
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS thread_id bigint;
+CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(thread_id) WHERE thread_id IS NOT NULL;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

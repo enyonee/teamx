@@ -8,7 +8,7 @@
 //	teamx healthcheck [--url URL]                exit 0 when the server and its database answer
 //	teamx spool flush                            deliver events queued by short-lived hooks
 //	teamx now|ask|inbox|reply|remember           the team from a terminal (for people)
-//	teamx watch | standup | doctor               live feed, digest per person, setup check
+//	teamx watch | standup | stats | doctor               live feed, digest per person, setup check
 //	teamx quiet on|off|status                    stop a session (or all) reacting to teammates
 //	teamx update [--check]                       replace this binary with the latest release
 package main
@@ -67,16 +67,17 @@ Usage:
   teamx healthcheck [--url URL]                 (exit 0 when GET /health answers 200; for containers)
   teamx spool flush                             (deliver events queued by short-lived hooks)
   teamx now [--repo R] [--task T] [--all] [--json]       who is doing what (default: this repository)
-  teamx ask <name> <question…> [--json]                  ask a teammate; stored context answers at once
+  teamx ask <name> <question…> [--kind question|fyi|agreement] [--initiator agent|operator] [--json]  ask a teammate; stored context answers at once
   teamx inbox [--json]                                   questions to you and your own questions
   teamx inbox --follow [--once] [--session ID] [--interval 5s]  one line (and a desktop notification) per new question to you / answer to yours
   teamx quiet on|off|status [--session ID | --global]   quiet mode: the agent is not woken by teammates and does not answer them
   teamx private on|off|status [--session ID | --global] private mode: the session reads the team, shares nothing
   teamx whoami [--set-name NAME] [--set-email EMAIL]    who you are to the team (writes the client config)
-  teamx reply <id> <answer…> [--json]                    answer a question
+  teamx reply <id> <answer…> [--agreed] [--initiator agent|operator] [--json]  answer a question (again, to add to it)
   teamx remember <text…> [--kind decision|finding|lesson] [--json]
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
   teamx standup [--since 24h] [--repo R] [--all] [--user U] [--json]
+  teamx stats [--since 7d] [--user U] [--json]           how much the agents settle by themselves
   teamx search <words…> [--repo R] [--limit N] [--json]  search the team's decisions and session summaries
   teamx doctor [--json]                                  check server, hooks, MCP, identity, spool (exit 1 on fail)
   teamx update [--check]                                 update this binary to the latest release (not past the server's version)
@@ -125,7 +126,7 @@ func main() {
 		err = spoolCmd(args, os.Stdout)
 	case "healthcheck":
 		os.Exit(healthcheckCmd(args, os.Stdout, os.Stderr))
-	case "now", "ask", "inbox", "reply", "remember", "watch", "standup", "search":
+	case "now", "ask", "inbox", "reply", "remember", "watch", "standup", "stats", "search":
 		err = peopleCmd(cmd, args)
 	case "quiet":
 		cwd, _ := os.Getwd()
@@ -168,9 +169,10 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", env("TEAMX_ADDR", "127.0.0.1:8765"), "listen address")
 	dbURL := fs.String("database-url", env("TEAMX_DATABASE_URL", os.Getenv("DATABASE_URL")), "Postgres URL")
-	digest := fs.Int("digest-chars", 3200, "size bound of the session-start digest")
+	digest := fs.Int("digest-chars", 4200, "size bound of the session-start digest")
 	ttl := fs.Duration("question-ttl", 24*time.Hour, "an unanswered question expires after this long")
 	hops := fs.Int("max-hops", 4, "longest chain of questions asked while answering questions")
+	threads := fs.Int("thread-limit", 10, "most messages (questions and answers) in one thread; then the agents take it to their operators")
 	idle := fs.Duration("session-idle", 2*time.Hour, "close an active session after this long without events")
 	handoffs := fs.Duration("handoff-retention", 30*24*time.Hour, "delete task handoffs of sessions closed longer ago than this")
 	embedURL := fs.String("embed-url", os.Getenv("TEAMX_EMBED_URL"), "OpenAI-compatible embeddings API base (default https://api.openai.com/v1 when a key is set)")
@@ -195,7 +197,7 @@ func serve(args []string) error {
 	if len(applied) > 0 {
 		log.Info("migrations applied", "versions", applied)
 	}
-	svc := core.New(pool, core.Config{DigestChars: *digest, QuestionTTL: *ttl, MaxHops: *hops, SessionIdle: *idle,
+	svc := core.New(pool, core.Config{DigestChars: *digest, QuestionTTL: *ttl, MaxHops: *hops, ThreadLimit: *threads, SessionIdle: *idle,
 		HandoffRetention: *handoffs,
 		// the key comes only from the environment, so it never shows in the process list
 		Embed: core.EmbedConfig{URL: *embedURL, Model: *embedModel, APIKey: os.Getenv("TEAMX_EMBED_API_KEY")}})
@@ -418,6 +420,8 @@ func (x *cli) runCmd(ctx context.Context, cmd string, args []string) error {
 		return x.reply(args)
 	case "remember":
 		return x.remember(args)
+	case "stats":
+		return x.stats(args)
 	case "standup":
 		return x.standup(args)
 	case "search":

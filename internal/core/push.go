@@ -103,19 +103,23 @@ func (s *Service) Listen(ctx context.Context, ready func(), fn func(PushNote)) e
 	}
 }
 
-// inboxSelect lists an inbox row as InboxFor does (keep the two in step).
+// inboxSelect lists inbox rows for scanInbox.
 const inboxSelect = `SELECT id, ts, from_user, to_user, repo, question, auto_answer,
 	CASE WHEN status IN ('pending','delivered') AND expires_at < now() THEN 'expired' ELSE status END,
-	answer, answered_at, expires_at, hops, COALESCE(target_session,''), from_session FROM inbox`
+	answer, answered_at, expires_at, hops, COALESCE(target_session,''), from_session,
+	kind, initiator, answers, agreed_at IS NOT NULL FROM inbox`
+
+func scanInbox(r pgx.Row) (InboxItem, error) {
+	var x InboxItem
+	err := r.Scan(&x.ID, &x.TS, &x.From, &x.To, &x.Repo, &x.Question, &x.AutoAnswer, &x.Status, &x.Answer,
+		&x.AnsweredAt, &x.ExpiresAt, &x.Hops, &x.TargetSession, &x.FromSession, &x.Kind, &x.Initiator, &x.Answers, &x.Agreed)
+	x.mark()
+	return x, err
+}
 
 // InboxItemByID reads one inbox row as GET /v1/inbox lists it.
 func (s *Service) InboxItemByID(ctx context.Context, id int64) (InboxItem, error) {
-	var x InboxItem
-	err := s.pool.QueryRow(ctx, inboxSelect+" WHERE id=$1", id).Scan(&x.ID, &x.TS, &x.From, &x.To, &x.Repo,
-		&x.Question, &x.AutoAnswer, &x.Status, &x.Answer, &x.AnsweredAt, &x.ExpiresAt, &x.Hops, &x.TargetSession,
-		&x.FromSession)
-	x.mark()
-	return x, err
+	return scanInbox(s.pool.QueryRow(ctx, inboxSelect+" WHERE id=$1", id))
 }
 
 // FeedItemByID reads one feed event as GET /v1/feed lists it.
