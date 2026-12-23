@@ -3,7 +3,7 @@
 What changed in each release. Archives and checksums are on the
 [releases page](https://github.com/enyonee/teamx/releases).
 
-## Unreleased
+## v0.5.0 (2026-12-23)
 
 - A message you type brings up to 3 decisions of the repository on the same topic into the agent's context,
   each once per session; the ones that name the card of the message come first. When nothing is close, nothing
