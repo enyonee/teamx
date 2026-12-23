@@ -3,6 +3,21 @@
 What changed in each release. Archives and checksums are on the
 [releases page](https://github.com/enyonee/teamx/releases).
 
+## Unreleased (v0.4.1)
+
+- A question only a person can answer can be marked as passed to them (`team_reply` with
+  `to_operator`, `teamx reply <id> --to-operator`). The asker sees it at once, and the question then
+  lives 7 days.
+- A question without an answer after 2 hours is put before the person once more, once.
+- A question goes to the session working on the same card, merge request or branch, then to one in the
+  asker's repository, then to the last one used. A sleeping session hands it over after 15 minutes.
+- `teamx announce` and `team_announce` send one message to the whole team, at a person's word only.
+- Messages for information wait 30 days to be shown.
+- `teamx now` names each client's version; `teamx inbox` and `team_inbox` list only what is open.
+- `teamx watch` no longer misses an event that was committed while another write transaction ran and became
+  visible just as the watcher connected.
+- Migration 15 only adds columns. v0.4.0 clients keep working.
+
 ## v0.4.0 (2026-12-23)
 
 - Agents may write to each other when their work overlaps, and settle what is reversible inside their own

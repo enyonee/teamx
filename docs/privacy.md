@@ -58,8 +58,8 @@ decision or transcript, and nothing in the local spool. Teammates' questions do 
 its team block does not show them and it gets no inbox follow hint, because it cannot answer;
 they wait for the person's next non-private session. A session made private while it runs is
 closed for the server (one event with the session id and the person, nothing about the work), so
-questions go to another session, and its inbox follow command stops. `team_ask`, `team_reply` and
-`team_remember`, like `teamx ask`, `reply` and `remember` run in that directory, answer with an
+questions go to another session, and its inbox follow command stops. `team_ask`, `team_reply`,
+`team_announce` and `team_remember`, like `teamx ask`, `reply`, `announce` and `remember` run in that directory, answer with an
 explicit error that names the reason. A private session's edits are not reported either,
 whatever repository the files are in; a public session's edits of files in a private
 repository or directory are dropped, the rest of the same edit is reported. `teamx doctor`
