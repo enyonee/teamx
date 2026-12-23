@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/enyonee/teamx/internal/api"
 	"github.com/enyonee/teamx/internal/core"
 	"github.com/enyonee/teamx/internal/testpg"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -220,7 +222,7 @@ func TestQuestionGoesToTopic(t *testing.T) {
 	goal("cron", repo, "feat/abc-500-x", "[IMPORTANT: You are running as a scheduled cron job] x")
 	goal("private", repo, "feat/abc-600-x", "x")
 	ev(t, s, api.SessionEnd, "private", alice, func(e *api.Event) { e.Reason = "private" })
-	goal("mr", repo, "main", "review !6945")
+	goal("mr", repo, "main", "review !90001")
 	goal("samerepo", repo, "main", "x")
 	goal("last", otherRepo, "main", "x")
 	startAt(t, s, "b1", bob, repo, "feat/abc-123-other")
@@ -229,15 +231,15 @@ func TestQuestionGoesToTopic(t *testing.T) {
 		{"does it build?", otherRepo, "feat/abc-123-mine", "", "card"},                    // the asker's branch
 		{"does it work?", otherRepo, "main", "b1", "last"},                                // b1 named no card itself
 		{"is ABC-12 done?", otherRepo, "main", "", "last"},                                // not ABC-123
-		{"is MR 6945 ready?", repo, "main", "", "mr"},                                     // the same repository
-		{"is !6945 ready?", third, "main", "", "card"},                                    // another repository's number
-		{"is !694 ready?", repo, "main", "", "samerepo"},                                  // not !6945
-		{"see https://" + repo + "/pull/6945", third, "main", "", "mr"},                   // a link names it
+		{"is MR 90001 ready?", repo, "main", "", "mr"},                                    // the same repository
+		{"is !90001 ready?", third, "main", "", "card"},                                   // another repository's number
+		{"is !9000 ready?", repo, "main", "", "samerepo"},                                 // not !90001
+		{"see https://" + repo + "/pull/90001", third, "main", "", "mr"},                  // a link names it
 		{"look at feat/abc-123-title please", otherRepo, "main", "", "card"},              // the branch by name
 		{"is ABC-500 done?", "github.com/acme/none", "main", "", "last"},                  // a scheduled run takes nothing
 		{"is ABC-600 done?", "github.com/acme/none", "main", "", "last"},                  // a session made private neither
 		{"anything new?", "github.com/acme/none", "main", "", "last"},                     // no topic
-		{"is !6945 for ABC-123?", repo, "feat/abc-123-mine", "", "mr"},                    // equally close: the later prompt
+		{"is !90001 for ABC-123?", repo, "feat/abc-123-mine", "", "mr"},                   // equally close: the later prompt
 		{"which flag does ABC-123 use? repo only here", repo, "feat/zzz-9-y", "", "card"}, // named before the repository
 	} {
 		id := askQ(t, s, api.AskRequest{Question: x.q, Repo: x.repo, Task: x.task, SessionID: x.session})
@@ -309,7 +311,9 @@ func TestSleepingSessionHandsOver(t *testing.T) {
 	at(q2, "topic")
 	// its follower got it: stays
 	q3 := ask("three")
-	inboxOf(t, s, "alice@example.com", "topic")
+	if _, err := s.InboxFollowed(ctx, "alice@example.com", "topic"); err != nil {
+		t.Fatal(err)
+	}
 	age(q3)
 	at(q3, "topic")
 	wake(t, s, "topic", alice)
@@ -328,6 +332,61 @@ func TestSleepingSessionHandsOver(t *testing.T) {
 	prompt(t, s, "newer", alice)
 	age(q5)
 	at(q5, "last")
+}
+
+// selects counts the queries that read a person's earlier messages.
+type selects struct{ n atomic.Int32 }
+
+func (c *selects) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(d.SQL, "from_session AS sid") {
+		c.n.Add(1)
+	}
+	return ctx
+}
+func (*selects) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Earlier messages are read to choose an addressee, not on every prompt while a question waits in
+// a sleeping session.
+func TestPromptReadsNoEarlierMessages(t *testing.T) {
+	pool := testpg.Pool(t)
+	var c selects
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = &c
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer traced.Close()
+	s := core.New(traced, core.Config{})
+	startAt(t, s, "other", alice, otherRepo, "main")
+	startAt(t, s, "topic", alice, repo, "feat/abc-123-title")
+	prompt(t, s, "topic", alice) // on the topic and the last one used: nowhere to hand over to
+	id := askQ(t, s, api.AskRequest{Question: "is ABC-123 done?"})
+	if c.n.Load() != 1 {
+		t.Fatalf("ask: %d", c.n.Load())
+	}
+	exec(t, pool, "UPDATE inbox SET ts=ts-interval '16 minutes' WHERE id=$1", id)
+	for range 3 {
+		wake(t, s, "other", alice)
+	}
+	if got, _ := targetOf(t, s, "alice@example.com", id); got != "topic" || c.n.Load() != 1 {
+		t.Fatalf("with %q, read %d times", got, c.n.Load())
+	}
+}
+
+// A follower older than v0.4.1 says nothing of what its first read lists: the question goes on.
+func TestSilentFollowerHandsOver(t *testing.T) {
+	pool := testpg.Pool(t)
+	s := core.New(pool, core.Config{})
+	startAt(t, s, "topic", alice, repo, "feat/abc-123-title")
+	startAt(t, s, "last", alice, otherRepo, "main")
+	prompt(t, s, "last", alice)
+	askQ(t, s, api.AskRequest{Question: "is ABC-123 done?"})
+	inboxOf(t, s, "alice@example.com", "topic")
+	exec(t, pool, "UPDATE inbox SET ts=ts-interval '16 minutes'")
+	if c := prompt(t, s, "last", alice).Context; !strings.Contains(c, "is ABC-123 done?") {
+		t.Fatalf("stuck in the sleeping session: %s", c)
+	}
 }
 
 // The hand-over and the display at the same moment: one session shows the question.
@@ -422,6 +481,11 @@ func TestAnnounce(t *testing.T) {
 		}
 	}
 	req.Initiator = api.ByOperator
+	long := req
+	long.Text = strings.Repeat("я", 8001)
+	if _, err := s.Announce(ctx, long); status(err) != http.StatusBadRequest {
+		t.Fatalf("too long: %v", err)
+	}
 	for i := range 2 { // the second call is a retry
 		out, err := s.Announce(ctx, req)
 		var names []string

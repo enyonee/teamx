@@ -59,10 +59,9 @@ func TestOldServer(t *testing.T) {
 	if _, err := e.run(t, "reply", "1", "--to-operator"); err == nil || !strings.Contains(err.Error(), "older than this client and cannot mark") {
 		t.Fatalf("to-operator: %v", err)
 	}
-	if n := asked; true {
-		if _, err := e.run(t, "reply", "1", "fine", "--to-operator"); err == nil || asked != n {
-			t.Fatalf("an answer with --to-operator was sent: %v", err)
-		}
+	before := asked
+	if _, err := e.run(t, "reply", "1", "fine", "--to-operator"); err == nil || asked != before {
+		t.Fatalf("an answer with --to-operator was sent: %v", err)
 	}
 	if _, err := e.run(t, "announce", "hi", "--initiator", "operator"); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
 		t.Fatalf("announce: %v", err)

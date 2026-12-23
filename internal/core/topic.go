@@ -24,7 +24,7 @@ var (
 )
 
 // notCards are upper-case names with a number that are no cards.
-var notCards = []string{"AES", "CVE", "GPT", "HTTP", "ISO", "MD", "RFC", "RSA", "SHA", "TLS", "UTF"}
+var notCards = []string{"AES", "CVE", "GPT", "HTTP", "ISO", "MD", "RFC", "RSA", "SHA", "TLS", "UTF", "X86"}
 
 // endsToken reports whether an identifier that ends at s[i] ends there: no more letters or
 // digits, and no further "-<digit>" (a date, an advisory number).

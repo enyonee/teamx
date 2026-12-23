@@ -18,11 +18,11 @@ import (
 	"github.com/enyonee/teamx/internal/core"
 )
 
-// GET /v1/ws?user=&session=&topics=inbox,feed&repo=&last_id=
+// GET /v1/ws?user=&session=&prints=&topics=inbox,feed&repo=&last_id=
 //
 // A WebSocket that pushes what an inbox follower or a feed watcher would poll for:
 //
-//   - topic inbox (needs user; session as in GET /v1/inbox): first a snapshot frame with what
+//   - topic inbox (needs user; session and prints as in GET /v1/inbox): first a snapshot frame with what
 //     GET /v1/inbox lists, then one frame per changed item (a new question, its answer, a new
 //     addressee). After a reconnect the snapshot is the catch-up.
 //   - topic feed (repo optional): with last_id, first the events after it (as GET /v1/feed
@@ -54,10 +54,13 @@ func envInt(name string, def int) int {
 type wsSub struct {
 	user, session, repo string
 	inbox, feed         bool
-	send                chan wsMsg
-	resync              chan struct{}
-	slow                chan struct{}
-	slowOnce            sync.Once
+	prints              bool // the follower prints what the first snapshot lists (core.InboxFollowed)
+	// silent: without prints, the items of the first snapshot (nil until it is read; under hub.mu)
+	silent   map[int64]bool
+	send     chan wsMsg
+	resync   chan struct{}
+	slow     chan struct{}
+	slowOnce sync.Once
 }
 
 // wsMsg is a frame ready to write; feedID: the last feed event in it (0: none).
@@ -238,8 +241,9 @@ func (h *hub) dispatch(ctx context.Context, notes <-chan core.PushNote) {
 }
 
 type wsTarget struct {
-	s    *wsSub
-	toMe bool
+	s      *wsSub
+	toMe   bool
+	prints bool // the follower prints this item: the question stays with its session
 }
 
 func (h *hub) deliver(ctx context.Context, n core.PushNote) {
@@ -249,12 +253,12 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 		var ts []wsTarget
 		for s := range h.byUser[n.To] {
 			if s.session == "" || s.session == n.Target {
-				ts = append(ts, wsTarget{s, true})
+				ts = append(ts, wsTarget{s, true, s.prints || s.silent != nil && !s.silent[n.ID]})
 			}
 		}
 		for s := range h.byUser[n.From] {
 			if s.session == "" || s.session == n.FromSession {
-				ts = append(ts, wsTarget{s, false})
+				ts = append(ts, wsTarget{s, false, false})
 			}
 		}
 		h.mu.Unlock()
@@ -266,7 +270,7 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 		// one that has just gone on to another session is not sent to this one as well
 		var err error
 		for _, t := range ts {
-			if t.toMe && t.s.session != "" && err == nil {
+			if t.prints && t.s.session != "" && err == nil {
 				err = h.svc.Woken(qctx, t.s.session, n.ID)
 			}
 		}
@@ -286,8 +290,8 @@ func (h *hub) deliver(ctx context.Context, n core.PushNote) {
 		toMe, _ := json.Marshal(core.PushFrame{Type: "inbox", ToMe: one})
 		fromMe, _ := json.Marshal(core.PushFrame{Type: "inbox", FromMe: one})
 		for _, t := range ts {
-			if t.toMe && t.s.session != "" && t.s.session != it.TargetSession {
-				continue
+			if t.toMe && (it.ToOperatorAt != nil || t.s.session != "" && t.s.session != it.TargetSession) {
+				continue // passed to the operator: nothing to wake up for
 			}
 			if t.toMe {
 				t.s.enqueue(wsMsg{b: toMe})
@@ -334,7 +338,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	if !topics["inbox"] && !topics["feed"] {
 		topics["inbox"] = true
 	}
-	sub := &wsSub{session: strings.TrimSpace(q.Get("session")), repo: q.Get("repo"),
+	sub := &wsSub{session: strings.TrimSpace(q.Get("session")), repo: q.Get("repo"), prints: q.Get("prints") == "1",
 		inbox: topics["inbox"], feed: topics["feed"],
 		send: make(chan wsMsg, wsSendQueue), resync: make(chan struct{}, 1), slow: make(chan struct{})}
 	lastID := int64(-1)
@@ -397,7 +401,11 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		if sub.inbox {
 			// what GET /v1/inbox lists; it also records the follower's poll
-			box, err := h.svc.InboxFor(qctx, sub.user, sub.session)
+			list := h.svc.InboxFor
+			if sub.prints {
+				list = h.svc.InboxFollowed
+			}
+			box, err := list(qctx, sub.user, sub.session)
 			if err != nil {
 				if st := core.StatusOf(err); st < 500 {
 					c.Close(websocket.StatusPolicyViolation, err.Error())
@@ -406,6 +414,14 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 				}
 				return false
 			}
+			h.mu.Lock()
+			if sub.silent == nil {
+				sub.silent = map[int64]bool{}
+				for _, it := range box["to_me"] {
+					sub.silent[it.ID] = true
+				}
+			}
+			h.mu.Unlock()
 			b, _ := json.Marshal(core.PushFrame{Type: "inbox", Snapshot: true, ToMe: box["to_me"], FromMe: box["from_me"]})
 			if !write(b) {
 				return false

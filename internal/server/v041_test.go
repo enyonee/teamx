@@ -85,6 +85,83 @@ func TestPushedQuestionStays(t *testing.T) {
 	}
 }
 
+// A question that waited before a follower connected stays with its session only when the
+// follower says that it prints it (prints=1); one older than v0.4.1 keeps silent about it.
+func TestFollowerFirstRead(t *testing.T) {
+	ctx := context.Background()
+	for _, x := range []struct {
+		name, query, before, want string
+		poll                      bool
+	}{
+		{"older", "", "", "bob-last", false},
+		{"older, poll", "", "", "bob-last", true},
+		// the first read itself addresses the question, and the change is pushed right after it
+		{"older, no addressee yet", "", "UPDATE inbox SET target_session=NULL", "bob-last", false},
+		{"prints", "&prints=1", "", "bob-topic", false},
+		{"prints, poll", "&prints=1", "", "bob-topic", true},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			pool := testpg.Pool(t)
+			srv, svc := newTestServer(t, pool)
+			start(t, srv.URL, "bob-topic", wsBob, "r", "main")
+			start(t, srv.URL, "bob-last", wsBob, "other", "main")
+			postJSON(t, srv.URL, "/v1/events", api.Event{Type: api.Prompt, SessionID: "bob-last", Actor: wsBob, Repo: "other", Text: "go"}, nil)
+			postJSON(t, srv.URL, "/v1/ask", api.AskRequest{Actor: wsAlice, ToUser: "bob@example.com", Question: "q", Repo: "r"}, nil)
+			if x.before != "" {
+				if _, err := pool.Exec(ctx, x.before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q := "user=bob@example.com&session=bob-topic" + x.query
+			var toMe []core.InboxItem
+			if x.poll {
+				var box map[string][]core.InboxItem
+				getJSON(t, srv.URL, "/v1/inbox?"+q, &box)
+				toMe = box["to_me"]
+			} else {
+				toMe = readFrame(t, dialWS(t, srv.URL, q), 5*time.Second).ToMe
+				time.Sleep(300 * time.Millisecond) // what is pushed meanwhile
+			}
+			if len(toMe) != 1 {
+				t.Fatalf("%+v", toMe)
+			}
+			if _, err := pool.Exec(ctx, "UPDATE inbox SET ts=now()-interval '1 hour', routed_at=NULL"); err != nil {
+				t.Fatal(err)
+			}
+			box, err := svc.InboxFor(ctx, "bob@example.com", "")
+			if err != nil || box["to_me"][0].TargetSession != x.want {
+				t.Fatalf("%+v %v", box, err)
+			}
+		})
+	}
+}
+
+// A question passed to the operator does not wake the session that passed it on.
+func TestPassedOnWakesNoOne(t *testing.T) {
+	srv, _ := newTestServer(t, testpg.Pool(t))
+	start(t, srv.URL, "bob-1", wsBob, "r", "main")
+	ask := func(q string) (r api.AskResponse) {
+		postJSON(t, srv.URL, "/v1/ask", api.AskRequest{Actor: wsAlice, ToUser: "bob@example.com", Question: q}, &r)
+		return r
+	}
+	first := ask("first")
+	postJSON(t, srv.URL, "/v1/events", api.Event{Type: api.Prompt, SessionID: "bob-1", Actor: wsBob, Repo: "r", Text: "go"}, nil)
+	postJSON(t, srv.URL, "/v1/events", api.Event{Type: api.SessionEnd, SessionID: "bob-1", Actor: wsBob, Repo: "r"}, nil)
+	start(t, srv.URL, "bob-2", wsBob, "r", "main")
+	c := dialWS(t, srv.URL, "user=bob@example.com&session=bob-2")
+	readFrame(t, c, 5*time.Second)
+	postJSON(t, srv.URL, "/v1/reply", api.ReplyRequest{Actor: wsBob, QuestionID: first.QuestionID, SessionID: "bob-2", ToOperator: true}, nil)
+	second := ask("second")
+	if f := readFrame(t, c, 5*time.Second); len(f.ToMe) != 1 || f.ToMe[0].ID != second.QuestionID {
+		t.Fatalf("pushed: %+v", f)
+	}
+	var box map[string][]core.InboxItem
+	getJSON(t, srv.URL, "/v1/inbox?user=bob@example.com&session=bob-2", &box)
+	if len(box["to_me"]) != 1 || box["to_me"][0].ID != second.QuestionID {
+		t.Fatalf("polled: %+v", box["to_me"])
+	}
+}
+
 func getJSON(t *testing.T, base, path string, out any) {
 	t.Helper()
 	resp, err := http.Get(base + path)

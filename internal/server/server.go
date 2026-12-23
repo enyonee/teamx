@@ -117,7 +117,12 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 			return
 		}
 		// session: the poll of that session's inbox follower, which lists only what wakes it
-		out, err := svc.InboxFor(r.Context(), user, r.URL.Query().Get("session"))
+		// (prints: see core.InboxFollowed)
+		list := svc.InboxFor
+		if r.URL.Query().Get("prints") == "1" {
+			list = svc.InboxFollowed
+		}
+		out, err := list(r.Context(), user, r.URL.Query().Get("session"))
 		respond(w, log, out, err)
 	})
 	mux.HandleFunc("GET /v1/handoff", func(w http.ResponseWriter, r *http.Request) {

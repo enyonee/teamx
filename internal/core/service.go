@@ -2155,6 +2155,17 @@ func (s *Service) Inbox(ctx context.Context, user string) (map[string][]InboxIte
 // poll of that session's inbox follower) the poll is recorded and only what wakes this session
 // is listed: questions addressed to it and the user's questions it asked; without, everything.
 func (s *Service) InboxFor(ctx context.Context, user, session string) (map[string][]InboxItem, error) {
+	return s.inboxFor(ctx, user, session, false)
+}
+
+// InboxFollowed is InboxFor for a follower that prints every listed question not shown yet, also
+// on its first read: the questions stay with its session (see Woken). A follower older than
+// v0.4.1 keeps silent about what its first read lists.
+func (s *Service) InboxFollowed(ctx context.Context, user, session string) (map[string][]InboxItem, error) {
+	return s.inboxFor(ctx, user, session, true)
+}
+
+func (s *Service) inboxFor(ctx context.Context, user, session string, prints bool) (map[string][]InboxItem, error) {
 	user, err := s.canonKey(ctx, s.pool, strings.ToLower(strings.TrimSpace(user)))
 	if err != nil {
 		return nil, err
@@ -2164,8 +2175,10 @@ func (s *Service) InboxFor(ctx context.Context, user, session string) (map[strin
 		if err := s.followPoll(ctx, s.pool, user, session); err != nil {
 			return nil, err
 		}
-		if err := s.Woken(ctx, session, 0); err != nil {
-			return nil, err
+		if prints {
+			if err := s.Woken(ctx, session, 0); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := s.retarget(ctx, s.pool, user, session); err != nil {
@@ -2176,7 +2189,8 @@ func (s *Service) InboxFor(ctx context.Context, user, session string) (map[strin
 		where, args := col+"=$1", []any{user}
 		if session != "" {
 			if name == "to_me" {
-				where += " AND target_session=$2"
+				// one passed to the operator is known here: nothing to wake up for
+				where += " AND target_session=$2 AND handed_at IS NULL"
 			} else {
 				where += " AND from_session=$2"
 			}

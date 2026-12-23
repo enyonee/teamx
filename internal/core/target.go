@@ -59,7 +59,19 @@ func targetTask(t string) string {
 	return t
 }
 
-// candidates lists the open sessions of user in sessionOrder with what they are about.
+// lastUsed returns the first open session of user in sessionOrder ("": none).
+func (s *Service) lastUsed(ctx context.Context, q db, user string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT s.id FROM sessions s WHERE `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 1`,
+		user, s.now().Add(-liveWindow)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// candidates lists the open sessions of user in sessionOrder with what they are about. It reads
+// their earlier messages, so it is called only to choose an addressee anew, not on every request.
 func (s *Service) candidates(ctx context.Context, q db, user string) ([]candidate, error) {
 	rows, err := q.Query(ctx, `SELECT s.id, s.repo, s.task, concat_ws(E'\n', s.goal, s.plan, s.progress) FROM sessions s
 		WHERE `+sessionOpen+` ORDER BY `+sessionOrder+` LIMIT 50`, user, s.now().Add(-liveWindow))
@@ -82,11 +94,11 @@ func (s *Service) candidates(ctx context.Context, q db, user string) ([]candidat
 	}
 	// a question merely addressed to a session says nothing about it: an answered one does
 	var sid, repo, branch, text string
-	rows, err = q.Query(ctx, `SELECT sid, repo, task, left(question, 4000) || E'\n' || left(COALESCE(answer, ''), 4000) FROM (
+	rows, err = q.Query(ctx, `SELECT sid, repo, task, left(question, 4000) || E'\n' || left(COALESCE(answer, ''), 4000) FROM (SELECT * FROM (
 		  SELECT id, from_session AS sid, repo, task, question, answer FROM inbox WHERE from_user=$1 AND from_session = ANY($2)
 		  UNION ALL
 		  SELECT id, target_session, repo, task, question, answer FROM inbox WHERE to_user=$1 AND target_session = ANY($2)
-		    AND answer IS NOT NULL) m ORDER BY id DESC LIMIT 200`, user, slices.Collect(maps.Keys(at)))
+		    AND answer IS NOT NULL) a ORDER BY id DESC LIMIT 200) m`, user, slices.Collect(maps.Keys(at)))
 	if err != nil {
 		return nil, err
 	}
@@ -178,15 +190,21 @@ func (s *Service) retarget(ctx context.Context, q db, user, awake string) error 
 	if err != nil || len(items) == 0 {
 		return err
 	}
-	cs, err := s.candidates(ctx, q, user)
+	last, err := s.lastUsed(ctx, q, user)
 	if err != nil {
 		return err
 	}
+	var cs []candidate
+	if last != "" && slices.ContainsFunc(items, func(x item) bool { return !x.open }) {
+		if cs, err = s.candidates(ctx, q, user); err != nil {
+			return err
+		}
+	}
 	for _, x := range items {
 		if x.open {
-			if len(cs) > 0 && cs[0].id != x.target {
+			if last != "" && last != x.target {
 				_, err = q.Exec(ctx, `UPDATE inbox SET target_session=$2, routed_at=now()
-					WHERE id=$1 AND status='pending' AND target_session=$3 AND woken_at IS NULL`, x.id, cs[0].id, x.target)
+					WHERE id=$1 AND status='pending' AND target_session=$3 AND woken_at IS NULL`, x.id, last, x.target)
 			}
 		} else if to, onTopic := x.topic.closest(cs); to != x.target {
 			_, err = q.Exec(ctx, `UPDATE inbox SET target_session=NULLIF($2, ''), topic_session=CASE WHEN $4 THEN $2 END,
@@ -201,7 +219,7 @@ func (s *Service) retarget(ctx context.Context, q db, user, awake string) error 
 }
 
 // Woken records that the inbox follower of a session gets its open questions now (id: one of
-// them, 0: all), so that they stay with it (see retarget).
+// them, 0: all) and prints them, so that they stay with it (see retarget).
 func (s *Service) Woken(ctx context.Context, session string, id int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE inbox SET woken_at=now() WHERE target_session=$1 AND ($2::bigint=0 OR id=$2)
 		AND status='pending' AND woken_at IS NULL`, session, id)

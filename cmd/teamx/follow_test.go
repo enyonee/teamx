@@ -290,7 +290,7 @@ func TestInboxFollowDoesNotClaim(t *testing.T) {
 // that brings news, and a restart soon after still prints what arrived in between.
 func TestInboxFollowOnce(t *testing.T) {
 	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{
-		"to_me": {q(1, "bob@example.com", "alice@example.com", "old", "pending", nil)},
+		"to_me": {q(1, "bob@example.com", "alice@example.com", "old", "delivered", nil)},
 	}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
@@ -356,7 +356,7 @@ func TestInboxFollowOnce(t *testing.T) {
 	}
 	// the state belongs to one session: another session starts from its own baseline
 	f.set(func(s map[string][]core.InboxItem) {
-		s["to_me"] = append([]core.InboxItem{q(6, "bob@example.com", "alice@example.com", "D", "pending", nil)}, s["to_me"]...)
+		s["to_me"] = []core.InboxItem{q(6, "bob@example.com", "alice@example.com", "D", "delivered", nil)}
 	})
 	o2 := o
 	o2.session = "s2"
@@ -379,11 +379,33 @@ func TestInboxFollowOnce(t *testing.T) {
 	var out3 syncBuf
 	x.out = &out3
 	f.set(func(s map[string][]core.InboxItem) {
-		s["to_me"] = append([]core.InboxItem{q(5, "bob@example.com", "alice@example.com", "C", "pending", nil)}, s["to_me"]...)
+		s["to_me"] = append([]core.InboxItem{q(5, "bob@example.com", "alice@example.com", "C", "delivered", nil)}, s["to_me"]...)
 	})
 	_ = x.followInbox(ctx, o)
 	if out3.String() != "" {
 		t.Fatalf("stale state must not replay: %q", out3.String())
+	}
+}
+
+// A question that waited in the session before its follower first started is printed at once: the
+// server keeps it with the session from then on. A person's own follow starts silently.
+func TestInboxFollowPrintsWaiting(t *testing.T) {
+	f := &fakeInbox{users: map[string]bool{}, state: map[string][]core.InboxItem{"to_me": {
+		q(2, "bob@example.com", "alice@example.com", "waits", "pending", nil),
+		q(1, "bob@example.com", "alice@example.com", "shown", "delivered", nil)}}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	t.Setenv("TEAMX_USER_EMAIL", "alice@example.com")
+	t.Setenv("TEAMX_CONFIG", "")
+	for session, want := range map[string]string{"s1": "question #2 to you", "": ""} {
+		var out, errw syncBuf
+		x := &cli{c: &client.Client{URL: srv.URL, HTTP: srv.Client()}, cwd: t.TempDir(), out: &out, errw: &errw, now: time.Now}
+		fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := x.followInbox(fctx, followOpts{interval: 10 * time.Millisecond, once: true, session: session, stateDir: t.TempDir()})
+		cancel()
+		if got := out.String(); err != nil || !strings.Contains(got, want) || strings.Contains(got, "#1 ") || (want == "") != (got == "") {
+			t.Fatalf("session %q: %q %v", session, got, err)
+		}
 	}
 }
 

@@ -25,6 +25,9 @@ func (s *Service) Announce(ctx context.Context, r api.AnnounceRequest) (api.Anno
 	if strings.TrimSpace(r.Text) == "" {
 		return out, errf(http.StatusBadRequest, "text required")
 	}
+	if len([]rune(strings.TrimSpace(r.Text))) > maxQuestionRunes {
+		return out, errf(http.StatusBadRequest, "text is longer than %d characters: shorten it, nothing was sent", maxQuestionRunes)
+	}
 	if r.Initiator != api.ByOperator {
 		return out, errf(http.StatusForbidden, "an announcement to the whole team goes out only at the operator's word: "+
 			"ask your operator, then send it with initiator=operator")
