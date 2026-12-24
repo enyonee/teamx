@@ -161,9 +161,6 @@ func (r *clientRow) judge(server string, all []*clientRow) {
 		return
 	case update.Compare(client, server) < 0:
 		r.State = api.VersionOutdated
-		if r.open() {
-			return
-		}
 		if r.NewerVersion, r.NewerWhere = r.newerSince(all); r.NewerVersion != "" {
 			r.State = api.VersionOutdatedWas
 		}

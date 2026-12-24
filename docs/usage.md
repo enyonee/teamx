@@ -113,13 +113,15 @@ LAST SEEN is of the agent; a later request of the person without an agent is add
 | Result | Meaning |
 |---|---|
 | up to date | the client and the MCP processes of its open sessions are known, and none is old |
-| the client is up to date, its MCP process is unknown now | no session is open, or an MCP process has not named its version, or a session closed for being idle within the last 7 days ran an older one, which may still run. `last` is the last version known: if it is older and that session still runs, restart it |
+| the client is up to date, its MCP process is unknown now | no session is open, or an MCP process has not named its version, or a session closed for being idle within the last 7 days ran an older one, which may still run. `last` is the last version known: if it is older and that session still runs, restart it. When every open session named a current MCP process, it reads `the client is up to date; an earlier session may still run MCP vX; restart it if it still runs` |
 | outdated | the client is older than the server: `teamx update` |
-| outdated when last seen; vX seen since on this machine / from this person | no session of this agent is open, and a newer client was seen after it: from another agent on the machine, or from the person elsewhere or in a terminal. The agent may run another binary, so its own version stays as it was last seen |
+| outdated when last seen; vX seen since on this machine / from this person | a newer client was seen after this agent was last heard, its session open or not: from another agent on the machine, or from the person elsewhere or in a terminal. The agent may run another binary, so its own version stays as it was last seen |
 | restart needed | the client is up to date, but an open session still runs an older MCP process: restart that agent session |
 | development build | the client, its MCP process or the server is not a release: nothing to compare |
 | no data: the client did not send a version | the server records versions, and the last request named none (clients before v0.3.1) |
 | no data: last seen before the server recorded versions | the last session is older than the server's v0.4.1; for a person without a session, v0.5.1 |
+
+For an agent that does not report the end of its sessions, `an earlier session may still run` may stay for up to 7 days after each update.
 
 A person without a session (only the terminal commands, or MCP without hooks) is shown with the version of their last
 request that writes. After an agent crashed, `restart needed` may stay for up to 2 hours; if the server was rolled back

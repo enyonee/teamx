@@ -151,7 +151,7 @@ func TestVersions(t *testing.T) {
 		got = append(got, r.Agent+" "+strings.Join(r.Hosts, ",")+" "+r.State)
 	}
 	slices.Sort(got)
-	if want := []string{"claude a,b mcp_unknown", "claude c outdated", "codex a mcp_unknown"}; !slices.Equal(got, want) {
+	if want := []string{"claude a,b mcp_unknown", "claude c outdated_last_seen", "codex a mcp_unknown"}; !slices.Equal(got, want) {
 		t.Fatalf("%q", got)
 	}
 }
@@ -268,10 +268,16 @@ func TestVersionsOfClosedSessions(t *testing.T) {
 	hook(who("Two", "lap", "claude"), "two-claude", "v0.5.1")
 	want("Two", "codex", api.VersionOutdatedWas, "v0.5.0", "v0.5.1", api.NewerOnMachine, "none")
 	want("Two", "claude", api.VersionMCPUnknown, "v0.5.1", "", "", "none")
-	// an open session that runs the old version itself is simply outdated
+	// an open session: the agent that was heard last is simply outdated
 	hook(who("Two", "lap", "codex"), "two-codex-2", "v0.5.0")
-	hook(who("Two", "lap", "claude"), "two-claude", "v0.5.1")
 	want("Two", "codex", api.VersionOutdated, "v0.5.0", "", "", "none")
+	// quiet since, and a newer client was seen after it: no advice on that
+	idle("two-codex-2", "40 minutes")
+	hook(who("Two", "lap", "claude"), "two-claude", "v0.5.1")
+	if row("Two", "codex").MCPUnknown == 0 { // open
+		t.Fatalf("the session is not open: %+v", row("Two", "codex"))
+	}
+	want("Two", "codex", api.VersionOutdatedWas, "v0.5.0", "v0.5.1", api.NewerOnMachine, "none")
 	// what was seen before the agent proves nothing
 	hook(who("Back", "lap", "claude"), "back-claude", "v0.5.1")
 	idle("back-claude", "5 days")

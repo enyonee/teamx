@@ -27,9 +27,11 @@ func TestVersionsCommand(t *testing.T) {
 		row("Hal", api.VersionMCPUnknown, "", "v0.5.1", nil, 0, "a"),
 		row("Ira", api.VersionOutdatedWas, "", "v0.5.0", nil, 0, "a"),
 		row("Jon", api.VersionOutdatedWas, "", "v0.5.0", nil, 0, "a"),
+		row("Kim", api.VersionMCPUnknown, "", "v0.5.1", []string{"v0.5.1"}, 0, "a"),
 	}}
 	last := "v0.5.0"
 	out.Clients[7].LastMCPVersion = &last
+	out.Clients[10].LastMCPVersion = &last
 	out.Clients[8].NewerVersion, out.Clients[8].NewerWhere = "v0.5.1", api.NewerOnMachine
 	out.Clients[9].NewerVersion, out.Clients[9].NewerWhere = "v0.5.1", api.NewerOfPerson
 	for i := range out.Clients {
@@ -61,6 +63,7 @@ func TestVersionsCommand(t *testing.T) {
 		"Hal": {"  last v0.5.0  ", "unknown now (last: v0.5.0); restart the agent session if it still runs"},
 		"Ira": {"outdated when last seen; v0.5.1 seen since on this machine"},
 		"Jon": {"ago (the person: just now)", "outdated when last seen; v0.5.1 seen since from this person"},
+		"Kim": {"v0.5.1, last v0.5.0", "the client is up to date; an earlier session may still run MCP v0.5.0; restart it if it still runs"},
 	}
 	for _, line := range strings.Split(got, "\n") {
 		if name, _, _ := strings.Cut(line, " "); want[name] != nil {
@@ -77,7 +80,7 @@ func TestVersionsCommand(t *testing.T) {
 	mustHave(t, run("versions"), "the server is a development build")
 	out.ServerVersion = "v0.5.1"
 	var back api.VersionsResponse
-	if err := json.Unmarshal([]byte(run("versions", "--json")), &back); err != nil || len(back.Clients) != 10 || back.Clients[1].State != api.VersionOutdated {
+	if err := json.Unmarshal([]byte(run("versions", "--json")), &back); err != nil || len(back.Clients) != 11 || back.Clients[1].State != api.VersionOutdated {
 		t.Fatalf("%+v %v", back, err)
 	}
 	mustHave(t, run("now", "--all"), "teamx unknown (the client did not send a version)", "teamx unknown (last seen before the server recorded versions)")

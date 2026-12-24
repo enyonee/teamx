@@ -107,6 +107,11 @@ func versionResult(r api.VersionRow, server string) string {
 		if r.LastMCPVersion == nil {
 			return head
 		}
+		// every open session named a current MCP process: the old one is of a session closed for being idle
+		if len(r.MCPVersions) > 0 && r.MCPUnknown == 0 {
+			return "the client is up to date; an earlier session may still run MCP " +
+				cmp.Or(*r.LastMCPVersion, "that sends no version") + "; restart it if it still runs"
+		}
 		last := cmp.Or(*r.LastMCPVersion, "one that sends no version")
 		if last != r.ClientVersion {
 			return head + " (last: " + last + "); restart the agent session if it still runs"
