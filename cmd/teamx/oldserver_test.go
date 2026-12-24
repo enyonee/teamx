@@ -74,4 +74,7 @@ func TestOldServer(t *testing.T) {
 	if _, err := e.run(t, "stats"); err == nil || !strings.Contains(err.Error(), "has no stats") {
 		t.Fatalf("stats: %v", err)
 	}
+	if _, err := e.run(t, "versions"); err == nil || !strings.Contains(err.Error(), "older than this client and cannot list versions") {
+		t.Fatalf("versions: %v", err)
+	}
 }

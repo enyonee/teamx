@@ -3,6 +3,16 @@
 What changed in each release. Archives and checksums are on the
 [releases page](https://github.com/enyonee/teamx/releases).
 
+## Unreleased
+
+- `teamx versions` lists every person the server knows with the versions of the client and of the running MCP
+  processes, and says what to do: up to date, outdated, restart needed, development build or no data with the reason.
+- An MCP process names its version and its agent session to the server once per session. The version of an older one
+  is taken from its requests that write.
+- `teamx now` says why a version is unknown: the client did not send it, or was last seen before the server
+  recorded versions.
+- Migration 17 only adds columns. v0.3 to v0.5.0 clients keep working.
+
 ## v0.5.0 (2026-12-23)
 
 - A message you type brings up to 3 decisions of the repository on the same topic into the agent's context,

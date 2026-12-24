@@ -224,13 +224,13 @@ func checkActor(a *api.Actor) error {
 // touchPerson records the actor's own key (RawKey) as seen; a merged key also refreshes its
 // primary.
 func (s *Service) touchPerson(ctx context.Context, q db, a api.Actor) error {
-	_, err := q.Exec(ctx, `WITH p AS (UPDATE people SET last_seen=now() WHERE user_key=$6 AND $6<>$1)
-		INSERT INTO people(user_key,name,email,host,agent) VALUES ($1,$2,$3,$4,$5)
+	_, err := q.Exec(ctx, `WITH p AS (UPDATE people SET last_seen=now(), client_version=$7 WHERE user_key=$6 AND $6<>$1)
+		INSERT INTO people(user_key,name,email,host,agent,client_version) VALUES ($1,$2,$3,$4,$5,$7)
 		ON CONFLICT (user_key) DO UPDATE SET
 		  name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE people.name END,
 		  email=CASE WHEN excluded.email<>'' THEN excluded.email ELSE people.email END,
-		  host=excluded.host, agent=excluded.agent, last_seen=now()`,
-		a.RawKey(), a.Display(), strings.ToLower(a.Email), a.Host, a.Agent, a.Key())
+		  host=excluded.host, agent=excluded.agent, client_version=excluded.client_version, last_seen=now()`,
+		a.RawKey(), a.Display(), strings.ToLower(a.Email), a.Host, a.Agent, a.Key(), clientVersion(ctx))
 	return err
 }
 
@@ -339,15 +339,16 @@ type session struct {
 	Kind                                                                              string
 	WaitingSince                                                                      *time.Time
 	ClientVersion                                                                     string
+	VersionTracked                                                                    bool
 }
 
 const sessionCols = `id,user_key,user_name,agent,host,repo,task,cwd,goal,plan,progress,status,
-	started_at,heartbeat_at,ended_at,event_cursor,cursor_tx::text,seen_tx::text[],turns,kind,waiting_since,client_version`
+	started_at,heartbeat_at,ended_at,event_cursor,cursor_tx::text,seen_tx::text[],turns,kind,waiting_since,client_version,version_tracked`
 
 func (x *session) dest() []any {
 	return []any{&x.ID, &x.UserKey, &x.UserName, &x.Agent, &x.Host, &x.Repo, &x.Task, &x.Cwd, &x.Goal,
 		&x.Plan, &x.Progress, &x.Status, &x.StartedAt, &x.HeartbeatAt, &x.EndedAt, &x.EventCursor, &x.CursorTx, &x.SeenTx,
-		&x.Turns, &x.Kind, &x.WaitingSince, &x.ClientVersion}
+		&x.Turns, &x.Kind, &x.WaitingSince, &x.ClientVersion, &x.VersionTracked}
 }
 
 // waitingAfter: an agent idle this long after ending its turn with a question to its
@@ -433,11 +434,11 @@ func (s *Service) ownSession(ctx context.Context, q db, ev *api.Event, create bo
 	var x session
 	var inserted bool
 	err := q.QueryRow(ctx, `WITH h AS MATERIALIZED (SELECT pg_snapshot_xmin(pg_current_snapshot()) AS horizon)
-		INSERT INTO sessions(id,user_key,user_name,agent,host,repo,task,cwd,cursor_tx,event_cursor,seen_tx,orig_user_key,client_version)
+		INSERT INTO sessions(id,user_key,user_name,agent,host,repo,task,cwd,cursor_tx,event_cursor,seen_tx,orig_user_key,client_version,version_tracked)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,h.horizon,0,
-		  ARRAY(SELECT DISTINCT tx FROM events WHERE repo=$6 AND tx >= h.horizon), NULLIF($10, $2), $11 FROM h
+		  ARRAY(SELECT DISTINCT tx FROM events WHERE repo=$6 AND tx >= h.horizon), NULLIF($10, $2), $11, true FROM h
 		ON CONFLICT (id) DO UPDATE SET heartbeat_at = CASE WHEN $9 AND sessions.status<>'active'
-		  THEN sessions.heartbeat_at ELSE now() END, client_version = excluded.client_version WHERE sessions.user_key=excluded.user_key
+		  THEN sessions.heartbeat_at ELSE now() END, client_version = excluded.client_version, version_tracked = true WHERE sessions.user_key=excluded.user_key
 		RETURNING `+sessionCols+`, xmax=0`,
 		sid, ev.Actor.Key(), ev.Actor.Display(), ev.Actor.Agent, ev.Actor.Host,
 		clip(ev.Repo, 200), clip(ev.Task, 200), clip(redact.String(ev.Cwd), 500), ev.Type == api.Touch, ev.Actor.RawKey(), clientVersion(ctx)).Scan(
@@ -1488,7 +1489,8 @@ func (s *Service) Now(ctx context.Context, repo, task string) (api.NowResponse, 
 		}
 		out.Sessions = append(out.Sessions, api.SessionCard{Session: prefix(x.ID, 8), User: x.UserName, UserKey: x.UserKey,
 			Agent: x.Agent, Repo: x.Repo, Task: shownTask(x.Task), Live: s.live(x) || s.waiting(x) > 0, Status: x.Status, Goal: x.Goal, Plan: x.Plan,
-			LatestResult: x.Progress, Turns: x.Turns, Heartbeat: ago(now, x.HeartbeatAt), Waiting: waitingText(s.waiting(x)), ClientVersion: cmp.Or(x.ClientVersion, "unknown")})
+			LatestResult: x.Progress, Turns: x.Turns, Heartbeat: ago(now, x.HeartbeatAt), Waiting: waitingText(s.waiting(x)), ClientVersion: cmp.Or(x.ClientVersion, "unknown"),
+			ClientVersionReason: noVersion(x.ClientVersion, x.VersionTracked)})
 		if w := s.waiting(x); w > 0 {
 			out.Sessions[len(out.Sessions)-1].WaitingSince = x.WaitingSince.UTC().Format(time.RFC3339)
 		}

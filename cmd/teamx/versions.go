@@ -1,0 +1,109 @@
+package main
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/enyonee/teamx/internal/api"
+	"github.com/enyonee/teamx/internal/client"
+	"github.com/enyonee/teamx/internal/update"
+)
+
+// versions shows which teamx every teammate runs against the server's (GET /v1/versions).
+func (x *cli) versions(args []string) error {
+	fs := newFlags("versions", x.errw)
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	rest, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return errors.New("usage: teamx versions [--json]")
+	}
+	var out api.VersionsResponse
+	if err := x.call("GET", "/v1/versions", nil, &out); err != nil {
+		if client.NoRoute(err) {
+			return errors.New("the teamx server is older than this client and cannot list versions")
+		}
+		return err
+	}
+	if *asJSON {
+		return x.printJSON(out)
+	}
+	fmt.Fprintf(x.out, "Server: teamx %s\n", out.ServerVersion)
+	if len(out.Clients) == 0 {
+		fmt.Fprintln(x.out, "The server has not seen anyone yet.")
+		return nil
+	}
+	fmt.Fprintln(x.out)
+	w := tabwriter.NewWriter(x.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tAGENT\tMACHINE\tCLIENT\tMCP\tLAST SEEN\tRESULT")
+	for _, r := range out.Clients {
+		seen := x.age(r.LastSeen)
+		if r.Live {
+			seen = "live, " + seen
+		}
+		cells := []string{cmp.Or(r.User, r.UserKey), r.Agent, machines(r.Hosts), r.ClientVersion, mcpCell(r), seen, versionResult(r, out.ServerVersion)}
+		for i, c := range cells {
+			cells[i] = cmp.Or(oneLine(c, 200), "-")
+		}
+		fmt.Fprintln(w, strings.Join(cells, "\t"))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(out.Clients, func(r api.VersionRow) bool { return r.MCPUnknown > 0 }) {
+		fmt.Fprintf(x.out, "\n%s: an open session whose MCP process has not named its version. One older than v0.5.1 does so only "+
+			"when it asks, replies or records; there may also be no MCP process. The result does not count it.\n", notHeard)
+	}
+	return nil
+}
+
+const notHeard = "not heard from"
+
+// machines names up to two machines and counts the rest.
+func machines(hosts []string) string {
+	if len(hosts) > 2 {
+		return fmt.Sprintf("%s, %s +%d", hosts[0], hosts[1], len(hosts)-2)
+	}
+	return strings.Join(hosts, ", ")
+}
+
+// mcpCell lists the versions of the MCP processes of the open sessions; "" when none is open.
+func mcpCell(r api.VersionRow) string {
+	var vs []string
+	for _, v := range r.MCPVersions {
+		vs = append(vs, cmp.Or(v, "sent no version"))
+	}
+	if r.MCPUnknown > 0 {
+		vs = append(vs, notHeard)
+	}
+	return strings.Join(vs, ", ")
+}
+
+// versionResult is the state in words, with what to do.
+func versionResult(r api.VersionRow, server string) string {
+	switch r.State {
+	case api.VersionCurrent:
+		if r.MCPUnknown > 0 {
+			return "up to date (the client; MCP " + notHeard + ")"
+		}
+		return "up to date"
+	case api.VersionOutdated:
+		return "outdated: run `teamx update`"
+	case api.VersionRestart:
+		return "restart needed: the client is new, a running MCP process is old; restart the agent session"
+	case api.VersionDevelopment:
+		if !update.Release(server) {
+			return "cannot be compared: the server is a development build"
+		}
+		return "development build: cannot be compared"
+	case api.VersionNoData:
+		return "no data: " + api.NoVersion(r.Reason)
+	}
+	return r.State // a newer server
+}

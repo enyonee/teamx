@@ -40,6 +40,8 @@ const (
 //	POST /v1/events    neutral agent event -> context to inject
 //	GET  /v1/now       ?repo=&task=  session cards
 //	GET  /v1/people    known teammates
+//	GET  /v1/versions  the teamx version of every teammate's clients against the server's
+//	POST /v1/mcp       an MCP process names the agent session it serves (its version: the header)
 //	POST /v1/ask       ask a teammate
 //	POST /v1/reply     answer a question
 //	POST /v1/announce  one message for information to the whole team
@@ -79,11 +81,21 @@ func Handler(svc *core.Service, ping func(context.Context) error, log *slog.Logg
 		}
 		return out, err
 	}))
-	mux.HandleFunc("POST /v1/ask", post(log, svc.Ask))
-	mux.HandleFunc("POST /v1/reply", post(log, svc.Reply))
-	mux.HandleFunc("POST /v1/announce", post(log, svc.Announce))
-	mux.HandleFunc("POST /v1/remember", post(log, svc.Remember))
-	mux.HandleFunc("POST /v1/knowledge", post(log, svc.Revise))
+	// MCP processes before v0.5.1 do not name their session by themselves (POST /v1/mcp): their
+	// version comes from the tools that write
+	mux.HandleFunc("POST /v1/ask", post(log, fromMCP(svc, log, svc.Ask, func(r api.AskRequest) (api.Actor, string) { return r.Actor, r.SessionID })))
+	mux.HandleFunc("POST /v1/reply", post(log, fromMCP(svc, log, svc.Reply, func(r api.ReplyRequest) (api.Actor, string) { return r.Actor, r.SessionID })))
+	mux.HandleFunc("POST /v1/announce", post(log, fromMCP(svc, log, svc.Announce, func(r api.AnnounceRequest) (api.Actor, string) { return r.Actor, r.SessionID })))
+	mux.HandleFunc("POST /v1/remember", post(log, fromMCP(svc, log, svc.Remember, func(r api.RememberRequest) (api.Actor, string) { return r.Actor, r.SessionID })))
+	mux.HandleFunc("POST /v1/knowledge", post(log, fromMCP(svc, log, svc.Revise, func(r api.ReviseRequest) (api.Actor, string) { return r.Actor, r.SessionID })))
+	mux.HandleFunc("POST /v1/mcp", post(log, func(ctx context.Context, r api.MCPHello) (api.MCPHelloResponse, error) {
+		ok, err := svc.SawMCP(ctx, r.Actor, r.SessionID)
+		return api.MCPHelloResponse{Recorded: ok}, err
+	}))
+	mux.HandleFunc("GET /v1/versions", func(w http.ResponseWriter, r *http.Request) {
+		out, err := svc.Versions(r.Context(), Version)
+		respond(w, log, out, err)
+	})
 	mux.HandleFunc("GET /v1/knowledge", func(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		if v := r.URL.Query().Get("id"); v != "" {
@@ -219,6 +231,20 @@ func post[Req, Resp any](log *slog.Logger, fn func(context.Context, Req) (Resp, 
 		}
 		out, err := fn(r.Context(), req)
 		respond(w, log, out, err)
+	}
+}
+
+// fromMCP records the version of the MCP process a tool's request comes from; who names its actor
+// and session. The request does not depend on it.
+func fromMCP[Req, Resp any](svc *core.Service, log *slog.Logger, fn func(context.Context, Req) (Resp, error),
+	who func(Req) (api.Actor, string)) func(context.Context, Req) (Resp, error) {
+	return func(ctx context.Context, req Req) (Resp, error) {
+		if a, session := who(req); session != "" {
+			if _, err := svc.SawMCP(ctx, a, session); err != nil {
+				log.Warn("MCP version not recorded", "err", err)
+			}
+		}
+		return fn(ctx, req)
 	}
 }
 

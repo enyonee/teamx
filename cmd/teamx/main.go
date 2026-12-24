@@ -9,6 +9,7 @@
 //	teamx spool flush                            deliver events queued by short-lived hooks
 //	teamx now|ask|inbox|reply|remember           the team from a terminal (for people)
 //	teamx watch | standup | stats | doctor       live feed, digest per person, setup check
+//	teamx versions                               the teamx version of every teammate's clients
 //	teamx quiet on|off|status                    stop a session (or all) reacting to teammates
 //	teamx update [--check]                       replace this binary with the latest release
 package main
@@ -83,6 +84,7 @@ Usage:
   teamx watch [--repo R] [--all] [--turns] [--json]      live feed of the team (Ctrl-C to stop)
   teamx standup [--since 24h] [--repo R] [--all] [--user U] [--json]
   teamx stats [--since 7d] [--user U] [--json]           how much the agents settle by themselves
+  teamx versions [--json]                                who runs which teamx version, and what to do about it
   teamx search <words…> [--repo R] [--limit N] [--json]  search the team's decisions and session summaries
   teamx doctor [--json]                                  check server, hooks, MCP, identity, spool (exit 1 on fail)
   teamx update [--check]                                 update this binary to the latest release (not past the server's version)
@@ -131,7 +133,7 @@ func main() {
 		err = spoolCmd(args, os.Stdout)
 	case "healthcheck":
 		os.Exit(healthcheckCmd(args, os.Stdout, os.Stderr))
-	case "now", "ask", "announce", "inbox", "reply", "remember", "decision", "watch", "standup", "stats", "search":
+	case "now", "ask", "announce", "inbox", "reply", "remember", "decision", "watch", "standup", "stats", "search", "versions":
 		err = peopleCmd(cmd, args)
 	case "quiet":
 		cwd, _ := os.Getwd()
@@ -340,6 +342,9 @@ func mcpCmd(args []string) error {
 	// until the agent's session restarts it (its tools are not cut off mid-work)
 	defer update.Register(spool.StateDir(), "mcp", version)()
 	s := &mcp.Server{Client: client.New(), Cwd: cwd, Agent: *agent}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go s.Announce(ctx)
 	return s.Serve(os.Stdin, os.Stdout)
 }
 
@@ -462,6 +467,8 @@ func (x *cli) runCmd(ctx context.Context, cmd string, args []string) error {
 		return x.remember(args)
 	case "stats":
 		return x.stats(args)
+	case "versions":
+		return x.versions(args)
 	case "standup":
 		return x.standup(args)
 	case "search":

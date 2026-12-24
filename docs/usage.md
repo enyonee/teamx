@@ -54,7 +54,7 @@ One static binary does everything:
 | `teamx serve` | HTTP API server on Postgres |
 | `teamx hook --agent <agent> <Event>` | agent hook: native hook JSON on stdin, native output on stdout |
 | `teamx mcp --agent <agent>` | stdio MCP server: `team_now`, `team_search`, `team_ask`, `team_reply`, `team_inbox`, `team_remember`, `team_revise`, `team_history`, `team_handoff`, `team_standup`, `team_announce` |
-| `teamx now\|ask\|announce\|inbox\|reply\|remember\|decision\|watch\|standup\|stats\|search` | the team from a terminal, no agent needed ([For humans](#for-humans)) |
+| `teamx now\|ask\|announce\|inbox\|reply\|remember\|decision\|watch\|standup\|stats\|search\|versions` | the team from a terminal, no agent needed ([For humans](#for-humans)) |
 | `teamx doctor` | checks the server, identity, private mode and every agent's hooks and MCP, with a fix per problem |
 | `teamx install --agent claude\|codex\|hermes [--scope user\|project] [--project-dir DIR] [--url URL] [--dry-run]` | wire hooks + MCP into the agent's settings (`--scope project` is Claude Code only) |
 | `teamx uninstall --agent <agent> [--scope user\|project] [--project-dir DIR] [--dry-run]` | remove exactly that |
@@ -71,7 +71,8 @@ the repository from the current directory, exactly as for the hooks; every comma
 
 | Command | What it does |
 |---|---|
-| `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session, and its client's teamx version (`unknown` when it did not say) |
+| `teamx now [--repo R] [--task T] [--all]` | who is doing what: goal, plan, latest result per session, and its client's teamx version (`unknown` with the reason) |
+| `teamx versions` | which teamx every teammate runs, and what to do about it ([Versions](#versions)) |
 | `teamx ask <name> <question…> [--kind question\|fyi\|agreement] [--initiator agent\|operator] [--session ID]` | asks a teammate: an answer from their stored context at once, their live answer later (to the session `--session` names; without it, only in `teamx inbox`) |
 | `teamx announce <text…> --initiator operator` | one message for information to the whole team; prints whom it reached |
 | `teamx inbox [<id> \| --all]` | what is open, cut short: questions to you (with the `reply` command to copy), yours without an answer, answers no session has shown (for a week); `<id>` one message in full, `--all` the latest ones, closed too |
@@ -90,6 +91,35 @@ the repository from the current directory, exactly as for the hooks; every comma
 | `teamx doctor` | checks the server (URL and its source, version, latency, VPN hint), the hooks (the v0.2 edit hook and the v0.3 pre-edit hook on their own lines) and MCP of Claude, Codex and Hermes (read-only), identity, repository and task, private mode, the spool and the circuit breaker; each line is `ok`, `warn` or `fail` with a fix, exit code 1 on any `fail` |
 
 `teamx doctor` is the first thing to run when the agents seem not to see the team.
+
+## Versions
+
+`teamx versions` compares everyone the server knows with the server's own version, however long ago they were seen:
+
+```
+Server: teamx v0.5.1
+
+NAME   AGENT   MACHINE  CLIENT   MCP     LAST SEEN      RESULT
+Alice  claude  laptop   v0.5.1   v0.5.0  live, 2m ago   restart needed: the client is new, a running MCP process is old; restart the agent session
+Bob    codex   desk     v0.3.8   -       9d ago         outdated: run `teamx update`
+```
+
+A person has a row per agent, and one more for each machine in another state; machines in the same state share
+a row. CLIENT is what the hooks of the latest session there ran. MCP is what the MCP processes of the open
+sessions run, as they said themselves (`not heard from`: a process has not said it; one older than v0.5.1 does so
+only when it asks, replies or records). A session is open until it ends, or for 2 hours after its last event.
+
+| Result | Meaning |
+|---|---|
+| up to date | the client is not older than the server, nor is a running MCP process older than the client; with `not heard from` this is known of the client only |
+| outdated | the client is older: `teamx update` |
+| restart needed | the client is up to date, but an open session still runs an older MCP process: restart that agent session |
+| development build | the client, its MCP process or the server is not a release: nothing to compare |
+| no data: the client did not send a version | the server records versions, and the last request named none (clients before v0.3.1) |
+| no data: last seen before the server recorded versions | the last session is older than the server's v0.4.1; for a person without a session, v0.5.1 |
+
+A person without a session (only the terminal commands, or MCP without hooks) is shown with the version of their last
+request that writes. A private session sends nothing about itself here either.
 
 ## Overlaps
 

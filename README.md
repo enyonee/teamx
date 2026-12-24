@@ -96,7 +96,13 @@ The script puts one binary into `~/.local/bin` and wires every agent it finds (`
 ```sh
 teamx doctor   # server, identity, hooks and MCP, with a fix per problem
 teamx now      # who is doing what in this repository
+teamx versions # who runs which teamx version, and what to do about it
 ```
+
+`teamx versions` gives each person's agent one result: up to date, outdated (run `teamx update`), restart needed
+(the client is new, the running MCP process is old: restart the agent session), development build (nothing to
+compare), or no data with the reason: the client did not send a version, or was last seen before the server
+recorded versions. [More](docs/usage.md#versions)
 
 ## How it works
 
