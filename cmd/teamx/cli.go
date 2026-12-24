@@ -216,6 +216,9 @@ func (x *cli) nowCmd(args []string) error {
 			head += " — " + s.Waiting
 		}
 		head += " — teamx " + cmp.Or(s.ClientVersion, "unknown")
+		if s.ClientVersionReason != "" {
+			head += " (" + api.NoVersion(s.ClientVersionReason) + ")"
+		}
 		fmt.Fprintln(x.out, head)
 		field := func(label, v string) {
 			if strings.TrimSpace(v) != "" {

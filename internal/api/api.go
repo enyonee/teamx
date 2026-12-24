@@ -460,6 +460,91 @@ type SessionCard struct {
 	// ClientVersion is the teamx version of the client that last reported on the session, or
 	// "unknown".
 	ClientVersion string `json:"client_version,omitempty"`
+	// ClientVersionReason says why ClientVersion is "unknown": VersionNotSent or VersionUntracked.
+	ClientVersionReason string `json:"client_version_reason,omitempty"`
+}
+
+// Why the server has no teamx version of a client. Both are recorded facts, never guesses.
+const (
+	// VersionNotSent: the server records versions and the client's last request named none.
+	VersionNotSent = "not_sent"
+	// VersionUntracked: the client was last seen before the server recorded versions.
+	VersionUntracked = "before_tracking"
+)
+
+// NoVersion says in words why a version is not known.
+func NoVersion(reason string) string {
+	switch reason {
+	case VersionNotSent:
+		return "the client did not send a version"
+	case VersionUntracked:
+		return "last seen before the server recorded versions"
+	}
+	return "the server does not say why" // a server older than v0.5.1
+}
+
+// The states of a client in GET /v1/versions.
+const (
+	VersionCurrent     = "current"            // the client and the MCP processes are known, none is older than the server
+	VersionMCPUnknown  = "mcp_unknown"        // the client is current; what its MCP process runs is not known
+	VersionOutdated    = "outdated"           // the client is older than the server: teamx update
+	VersionOutdatedWas = "outdated_last_seen" // it was when last seen; a newer one was seen since (NewerVersion)
+	VersionRestart     = "restart"            // the client is current, the MCP process of an open session is older
+	VersionDevelopment = "development"        // a side is not a release: nothing to compare
+	VersionNoData      = "no_data"            // see VersionRow.Reason
+)
+
+// Where VersionRow.NewerVersion was seen.
+const (
+	NewerOnMachine = "machine" // another agent of the person on the same machine
+	NewerOfPerson  = "person"  // elsewhere: another machine or a terminal command
+)
+
+// VersionRow is the state of teamx at one person's agent. Machines in the same state share a row.
+type VersionRow struct {
+	User    string   `json:"user"`
+	UserKey string   `json:"user_key"`
+	Agent   string   `json:"agent"`
+	Hosts   []string `json:"hosts"`
+	// ClientVersion is the version the hooks last ran ("": see Reason).
+	ClientVersion string `json:"client_version"`
+	// MCPVersions are the versions of the MCP processes of the open sessions, from those processes'
+	// own requests, oldest first; "" is one that sends no version (before v0.3.1).
+	MCPVersions []string `json:"mcp_versions"`
+	// MCPUnknown is how many open sessions have an MCP process the server has not heard from, or none.
+	MCPUnknown int `json:"mcp_unknown"`
+	// LastMCPVersion is the last version known from a closed session, whose process may still run
+	// (absent: none known, or the open sessions tell enough).
+	LastMCPVersion *string `json:"last_mcp_version,omitempty"`
+	Live           bool    `json:"live"`
+	LastSeen       string  `json:"last_seen"` // this agent, RFC 3339
+	// PersonLastSeen is the person's last request of any kind, not necessarily of this agent.
+	PersonLastSeen string `json:"person_last_seen"`
+	State          string `json:"state"`
+	Reason         string `json:"reason,omitempty"`
+	// NewerVersion was seen after this agent (VersionOutdatedWas) at NewerWhere. It says nothing of
+	// the agent's own binary, which may be another one.
+	NewerVersion string `json:"newer_version,omitempty"`
+	NewerWhere   string `json:"newer_where,omitempty"`
+}
+
+// VersionsResponse is returned by GET /v1/versions: every person the server knows, the latest
+// seen first.
+type VersionsResponse struct {
+	ServerVersion string       `json:"server_version"`
+	Clients       []VersionRow `json:"clients"`
+}
+
+// MCPHello is sent by an MCP process (POST /v1/mcp) once per agent session it serves: the version
+// it runs is in the X-Teamx-Version header.
+type MCPHello struct {
+	Actor     Actor  `json:"actor"`
+	SessionID string `json:"session_id"`
+}
+
+// MCPHelloResponse: Recorded is false when the server does not know the session (yet).
+type MCPHelloResponse struct {
+	Recorded bool `json:"recorded"`
 }
 
 // NowResponse is the team view returned by GET /v1/now.

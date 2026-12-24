@@ -633,6 +633,19 @@ BEGIN
 END
 $f$;
 `},
+	{17, "why a client's version is not known; versions of MCP processes and of people without a session", `
+-- true: a request of the session was recorded by a server that keeps versions, so an empty
+-- client_version means that the client sent none; false: the last one came before that
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS version_tracked boolean NOT NULL DEFAULT false;
+-- since migration 15 every event that moves the heartbeat writes client_version too
+UPDATE sessions SET version_tracked = true WHERE client_version <> ''
+  OR heartbeat_at > (SELECT applied_at FROM schema_migrations WHERE version = 15);
+-- the version of the session's MCP process, from its own requests (NULL: none seen, '': it sent none)
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_version text;
+-- the version named by the person's last request, for those without a session (NULL: before this
+-- migration, '': it named none)
+ALTER TABLE people ADD COLUMN IF NOT EXISTS client_version text;
+`},
 }
 
 const migrateLockKey = 0x7465616d78310001 // "teamx1"

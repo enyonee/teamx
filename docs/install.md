@@ -120,7 +120,8 @@ From v0.3.1 the client updates itself; the install command is needed once.
   слежение` and exits with code 0, and the agent starts it again by its rule (the notifier is
   started again by the next hook). The MCP server keeps running the old version until the
   agent's session restarts it, so the agent's tools are never cut off mid-work; `teamx doctor`
-  lists such MCP servers (`processes`) with their version.
+  lists such MCP servers (`processes`) with their version, and [`teamx versions`](usage.md#versions)
+  shows them for the whole team.
 - A binary outside your home directory (a package manager, `/usr/bin`) or in a directory you
   cannot write is never replaced; `teamx doctor` says so and how to update it.
 - The client sends its version (`X-Teamx-Version`) with every request. When a session starts
