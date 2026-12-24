@@ -62,7 +62,7 @@ func TestVersionsCommand(t *testing.T) {
 		"Gus": {"the client is up to date, its MCP process is unknown now"},
 		"Hal": {"  last v0.5.0  ", "unknown now (last: v0.5.0); restart the agent session if it still runs"},
 		"Ira": {"outdated when last seen; v0.5.1 seen since on this machine"},
-		"Jon": {"ago (the person: just now)", "outdated when last seen; v0.5.1 seen since from this person"},
+		"Jon": {"ago (the person: just now)", "outdated when last seen; v0.5.1 seen since from this person; if it was another machine, run `teamx update` on this one"},
 		"Kim": {"v0.5.1, last v0.5.0", "the client is up to date; an earlier session may still run MCP v0.5.0; restart it if it still runs"},
 	}
 	for _, line := range strings.Split(got, "\n") {

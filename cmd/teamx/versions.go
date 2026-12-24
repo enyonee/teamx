@@ -118,11 +118,11 @@ func versionResult(r api.VersionRow, server string) string {
 		}
 		return head + " (last: " + last + ")"
 	case api.VersionOutdatedWas:
-		where := "from this person"
+		head := "outdated when last seen; " + r.NewerVersion + " seen since "
 		if r.NewerWhere == api.NewerOnMachine {
-			where = "on this machine"
+			return head + "on this machine"
 		}
-		return "outdated when last seen; " + r.NewerVersion + " seen since " + where
+		return head + "from this person; if it was another machine, run `teamx update` on this one"
 	case api.VersionOutdated:
 		return "outdated: run `teamx update`"
 	case api.VersionRestart:
