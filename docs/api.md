@@ -31,7 +31,7 @@ original response is replayed; the same id with other content is `409`).
 | `POST /v1/events` | event → `{"context": "..."}` to inject |
 | `GET /v1/now?repo=&task=` | session cards, with `client_version` (`unknown`: see `client_version_reason`, as in `GET /v1/versions`); a closed session in which nothing happened (opened and closed without a prompt) is not listed, here or in the digest and the standup |
 | `GET /v1/people` | known teammates |
-| `GET /v1/versions` | `server_version` and `clients`: the state of teamx at every person's agents, whenever last seen ([`teamx versions`](usage.md#versions)); `state` is `current`, `outdated`, `restart`, `development` or `no_data` (with `reason`: `not_sent` or `before_tracking`) |
+| `GET /v1/versions` | `server_version` and `clients`: the state of teamx at every person's agents, whenever last seen ([`teamx versions`](usage.md#versions)); `state` is `current` (client and MCP known), `mcp_unknown` (with `last_mcp_version` when one is known), `outdated`, `outdated_last_seen` (with `newer_version` and `newer_where`: `machine` or `person`), `restart`, `development` or `no_data` (with `reason`: `not_sent` or `before_tracking`); `last_seen` is of the agent, `person_last_seen` of any request of the person |
 | `POST /v1/mcp` | an MCP process names the agent session it serves: `{"actor":…,"session_id":…}`, its version in `X-Teamx-Version` → `recorded` |
 | `GET /v1/search?q=&repo=&limit=` | full-text search over decisions/findings/lessons and session summaries, all repositories unless `repo` is given; a replaced decision has `replaced_by` and comes last |
 | `POST /v1/precheck` | files about to be edited → teammates' live sessions that changed them recently |

@@ -485,11 +485,19 @@ func NoVersion(reason string) string {
 
 // The states of a client in GET /v1/versions.
 const (
-	VersionCurrent     = "current"     // not older than the server
-	VersionOutdated    = "outdated"    // the client is older than the server: teamx update
-	VersionRestart     = "restart"     // the client is current, the MCP process of an open session is older
-	VersionDevelopment = "development" // a side is not a release: nothing to compare
-	VersionNoData      = "no_data"     // see VersionRow.Reason
+	VersionCurrent     = "current"            // the client and the MCP processes are known, none is older than the server
+	VersionMCPUnknown  = "mcp_unknown"        // the client is current; what its MCP process runs is not known
+	VersionOutdated    = "outdated"           // the client is older than the server: teamx update
+	VersionOutdatedWas = "outdated_last_seen" // it was when last seen; a newer one was seen since (NewerVersion)
+	VersionRestart     = "restart"            // the client is current, the MCP process of an open session is older
+	VersionDevelopment = "development"        // a side is not a release: nothing to compare
+	VersionNoData      = "no_data"            // see VersionRow.Reason
+)
+
+// Where VersionRow.NewerVersion was seen.
+const (
+	NewerOnMachine = "machine" // another agent of the person on the same machine
+	NewerOfPerson  = "person"  // elsewhere: another machine or a terminal command
 )
 
 // VersionRow is the state of teamx at one person's agent. Machines in the same state share a row.
@@ -504,11 +512,20 @@ type VersionRow struct {
 	// own requests, oldest first; "" is one that sends no version (before v0.3.1).
 	MCPVersions []string `json:"mcp_versions"`
 	// MCPUnknown is how many open sessions have an MCP process the server has not heard from, or none.
-	MCPUnknown int    `json:"mcp_unknown"`
-	Live       bool   `json:"live"`
-	LastSeen   string `json:"last_seen"` // RFC 3339
-	State      string `json:"state"`
-	Reason     string `json:"reason,omitempty"`
+	MCPUnknown int `json:"mcp_unknown"`
+	// LastMCPVersion is the last version known from a closed session, whose process may still run
+	// (absent: none known, or the open sessions tell enough).
+	LastMCPVersion *string `json:"last_mcp_version,omitempty"`
+	Live           bool    `json:"live"`
+	LastSeen       string  `json:"last_seen"` // this agent, RFC 3339
+	// PersonLastSeen is the person's last request of any kind, not necessarily of this agent.
+	PersonLastSeen string `json:"person_last_seen"`
+	State          string `json:"state"`
+	Reason         string `json:"reason,omitempty"`
+	// NewerVersion was seen after this agent (VersionOutdatedWas) at NewerWhere. It says nothing of
+	// the agent's own binary, which may be another one.
+	NewerVersion string `json:"newer_version,omitempty"`
+	NewerWhere   string `json:"newer_where,omitempty"`
 }
 
 // VersionsResponse is returned by GET /v1/versions: every person the server knows, the latest

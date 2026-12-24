@@ -86,7 +86,7 @@ func TestVersions(t *testing.T) {
 		t.Fatal("a session the server does not know was recorded")
 	}
 	hook(fresh, "fresh", "v0.5.1")
-	one("Fresh", api.VersionCurrent, "")
+	one("Fresh", api.VersionMCPUnknown, "")
 	if rows("Fresh")[0].MCPUnknown != 1 || !hello(fresh, "fresh", "v0.5.1") {
 		t.Fatal("MCP not heard from, then recorded")
 	}
@@ -96,7 +96,7 @@ func TestVersions(t *testing.T) {
 	stale := who("Stale", "a", "claude")
 	hook(stale, "stale", "v0.5.1")
 	remember(who("Stale", "a", "cli"), "stale", "v0.5.1")
-	one("Stale", api.VersionCurrent, "")
+	one("Stale", api.VersionMCPUnknown, "")
 	remember(stale, "stale", "v0.5.0")
 	one("Stale", api.VersionRestart, "", "v0.5.0")
 	// a newer session does not hide it; once the old one ends, nothing is to be restarted
@@ -134,7 +134,7 @@ func TestVersions(t *testing.T) {
 
 	// no session at all
 	remember(who("Term", "a", "cli"), "", "v0.5.1")
-	one("Term", api.VersionCurrent, "")
+	one("Term", api.VersionMCPUnknown, "")
 	if _, err := pool.Exec(context.Background(), `UPDATE people SET client_version=NULL WHERE name='Term'`); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestVersions(t *testing.T) {
 		got = append(got, r.Agent+" "+strings.Join(r.Hosts, ",")+" "+r.State)
 	}
 	slices.Sort(got)
-	if want := []string{"claude a,b current", "claude c outdated", "codex a current"}; !slices.Equal(got, want) {
+	if want := []string{"claude a,b mcp_unknown", "claude c outdated", "codex a mcp_unknown"}; !slices.Equal(got, want) {
 		t.Fatalf("%q", got)
 	}
 }
@@ -202,4 +202,109 @@ func TestNowSaysWhyUnknown(t *testing.T) {
 	if got["mute"] != "unknown not_sent" || got["past"] != "unknown before_tracking" || got["new"] != "v0.5.0 " {
 		t.Fatalf("%q", got)
 	}
+}
+
+// What is known of an agent that is not running now: nothing is advised on old evidence, and nothing
+// is called current that is not known.
+func TestVersionsOfClosedSessions(t *testing.T) {
+	old := Version
+	Version = "v0.5.1"
+	t.Cleanup(func() { Version = old })
+	pool := testpg.Pool(t)
+	srv, svc := newTestServer(t, pool)
+	ctx := context.Background()
+	who := func(name, host, agent string) api.Actor {
+		return api.Actor{Name: name, Email: strings.ToLower(name) + "@example.com", Host: host, Agent: agent}
+	}
+	hook := func(a api.Actor, sid, ver string) {
+		t.Helper()
+		send(t, srv.URL, "/v1/events", ver, api.Event{Type: api.Prompt, SessionID: sid, Actor: a, Repo: "r", Text: "go"}, nil)
+	}
+	hello := func(a api.Actor, sid, ver string) {
+		t.Helper()
+		send(t, srv.URL, "/v1/mcp", ver, api.MCPHello{Actor: a, SessionID: sid}, nil)
+	}
+	// idle lets a session (and its person) be last seen ago and the server close it
+	idle := func(sid, ago string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, "UPDATE sessions SET heartbeat_at=now()-$2::text::interval WHERE id=$1", sid, ago); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE people SET last_seen=now()-$2::text::interval WHERE user_key=(SELECT user_key FROM sessions WHERE id=$1)", sid, ago); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(name, agent string) api.VersionRow {
+		t.Helper()
+		var out api.VersionsResponse
+		getJSON(t, srv.URL, "/v1/versions", &out)
+		for _, r := range out.Clients {
+			if r.User == name && r.Agent == agent {
+				return r
+			}
+		}
+		t.Fatalf("no row of %s %s in %+v", name, agent, out)
+		return api.VersionRow{}
+	}
+	want := func(name, agent, state, client, newer, where, last string) {
+		t.Helper()
+		r := row(name, agent)
+		got := "none"
+		if r.LastMCPVersion != nil {
+			got = *r.LastMCPVersion
+		}
+		if r.State != state || r.ClientVersion != client || r.NewerVersion != newer || r.NewerWhere != where || got != last {
+			t.Fatalf("%s %s: want %s %s, newer %q %q, last MCP %s; got %+v (last MCP %s)", name, agent, state, client, newer, where, last, r, got)
+		}
+	}
+
+	// 1. another agent on the machine has been seen with a newer client since
+	hook(who("Two", "lap", "codex"), "two-codex", "v0.5.0")
+	idle("two-codex", "5 days")
+	want("Two", "codex", api.VersionOutdated, "v0.5.0", "", "", "none")
+	hook(who("Two", "lap", "claude"), "two-claude", "v0.5.1")
+	want("Two", "codex", api.VersionOutdatedWas, "v0.5.0", "v0.5.1", api.NewerOnMachine, "none")
+	want("Two", "claude", api.VersionMCPUnknown, "v0.5.1", "", "", "none")
+	// an open session that runs the old version itself is simply outdated
+	hook(who("Two", "lap", "codex"), "two-codex-2", "v0.5.0")
+	hook(who("Two", "lap", "claude"), "two-claude", "v0.5.1")
+	want("Two", "codex", api.VersionOutdated, "v0.5.0", "", "", "none")
+	// what was seen before the agent proves nothing
+	hook(who("Back", "lap", "claude"), "back-claude", "v0.5.1")
+	idle("back-claude", "5 days")
+	hook(who("Back", "lap", "codex"), "back-codex", "v0.5.0")
+	idle("back-codex", "3 days")
+	want("Back", "codex", api.VersionOutdated, "v0.5.0", "", "", "none")
+
+	// a terminal command: of the person, not of the agent
+	hook(who("Term", "lap", "claude"), "term", "v0.5.0")
+	idle("term", "3 days")
+	send(t, srv.URL, "/v1/remember", "v0.5.1", api.RememberRequest{Actor: who("Term", "lap", "cli"), Repo: "r", Text: "x"}, nil)
+	want("Term", "claude", api.VersionOutdatedWas, "v0.5.0", "v0.5.1", api.NewerOfPerson, "none")
+	if r := row("Term", "claude"); r.Live || r.PersonLastSeen <= r.LastSeen {
+		t.Fatalf("last seen: %+v", r)
+	}
+
+	// 2. a session closed for being idle does not prove that its MCP process is gone
+	ida := who("Ida", "lap", "claude")
+	hook(ida, "ida", "v0.5.1")
+	hello(ida, "ida", "v0.5.0")
+	want("Ida", "claude", api.VersionRestart, "v0.5.1", "", "", "none")
+	idle("ida", "3 hours")
+	want("Ida", "claude", api.VersionMCPUnknown, "v0.5.1", "", "", "v0.5.0")
+	// a new session on the new version does not hide it
+	hook(ida, "ida-2", "v0.5.1")
+	hello(ida, "ida-2", "v0.5.1")
+	want("Ida", "claude", api.VersionMCPUnknown, "v0.5.1", "", "", "v0.5.0")
+	// the old session itself comes back on the new version
+	hook(ida, "ida", "v0.5.1")
+	hello(ida, "ida", "v0.5.1")
+	want("Ida", "claude", api.VersionCurrent, "v0.5.1", "", "", "none")
+	// nothing open: the last version is the same, and still only the last
+	idle("ida", "3 hours")
+	idle("ida-2", "3 hours")
+	want("Ida", "claude", api.VersionMCPUnknown, "v0.5.1", "", "", "v0.5.1")
 }

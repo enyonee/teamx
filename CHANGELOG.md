@@ -3,10 +3,11 @@
 What changed in each release. Archives and checksums are on the
 [releases page](https://github.com/enyonee/teamx/releases).
 
-## Unreleased
+## v0.5.1 (2026-12-24)
 
 - `teamx versions` lists every person the server knows with the versions of the client and of the running MCP
-  processes, and says what to do: up to date, outdated, restart needed, development build or no data with the reason.
+  processes, and says what to do: up to date, outdated, outdated when last seen (a newer client was seen since), restart needed, MCP process unknown,
+  development build or no data with the reason.
 - An MCP process names its version and its agent session to the server once per session. The version of an older one
   is taken from its requests that write.
 - `teamx now` says why a version is unknown: the client did not send it, or was last seen before the server

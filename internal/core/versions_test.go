@@ -12,7 +12,7 @@ func TestVersionState(t *testing.T) {
 		mcp            []string
 		want           string
 	}{
-		{"v0.5.1", "v0.5.1", nil, api.VersionCurrent},
+		{"v0.5.1", "v0.5.1", nil, api.VersionMCPUnknown},
 		{"v0.5.1", "v0.5.1", []string{"v0.5.1"}, api.VersionCurrent},
 		{"v0.5.1", "v0.6.0", []string{"v0.6.0"}, api.VersionCurrent},
 		{"v0.5.1", "v0.6.0", []string{"v0.5.1"}, api.VersionRestart},
@@ -26,8 +26,9 @@ func TestVersionState(t *testing.T) {
 		{"dev", "", nil, api.VersionNoData},
 		{"v0.5.1", "", []string{"v0.5.1"}, api.VersionNoData},
 	} {
-		if got := versionState(x.server, x.client, x.mcp); got != x.want {
-			t.Errorf("%+v: %s", x, got)
+		r := clientRow{VersionRow: api.VersionRow{ClientVersion: x.client, MCPVersions: x.mcp}}
+		if r.judge(x.server, nil); r.State != x.want {
+			t.Errorf("%+v: %s", x, r.State)
 		}
 	}
 }

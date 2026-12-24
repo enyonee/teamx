@@ -99,8 +99,10 @@ teamx now      # who is doing what in this repository
 teamx versions # who runs which teamx version, and what to do about it
 ```
 
-`teamx versions` gives each person's agent one result: up to date, outdated (run `teamx update`), restart needed
-(the client is new, the running MCP process is old: restart the agent session), development build (nothing to
+`teamx versions` gives each person's agent one result: up to date, outdated (run `teamx update`), outdated when last
+seen (a newer client was seen since on the machine or from the person), restart needed (the client is new, the
+running MCP process is old: restart the agent session), MCP process unknown (only the client is known to be up to
+date), development build (nothing to
 compare), or no data with the reason: the client did not send a version, or was last seen before the server
 recorded versions. [More](docs/usage.md#versions)
 

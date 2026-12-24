@@ -42,10 +42,18 @@ func (x *cli) versions(args []string) error {
 	fmt.Fprintln(x.out)
 	w := tabwriter.NewWriter(x.out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tAGENT\tMACHINE\tCLIENT\tMCP\tLAST SEEN\tRESULT")
+	latest := map[string]string{} // person -> when any of their agents was last seen (RFC 3339, UTC)
+	for _, r := range out.Clients {
+		latest[r.UserKey] = max(latest[r.UserKey], r.LastSeen)
+	}
 	for _, r := range out.Clients {
 		seen := x.age(r.LastSeen)
 		if r.Live {
 			seen = "live, " + seen
+		}
+		// the person came by without an agent: said of them, not of the agent
+		if p := x.age(r.PersonLastSeen); r.PersonLastSeen > latest[r.UserKey] && p != x.age(latest[r.UserKey]) {
+			seen += " (the person: " + p + ")"
 		}
 		cells := []string{cmp.Or(r.User, r.UserKey), r.Agent, machines(r.Hosts), r.ClientVersion, mcpCell(r), seen, versionResult(r, out.ServerVersion)}
 		for i, c := range cells {
@@ -58,7 +66,7 @@ func (x *cli) versions(args []string) error {
 	}
 	if slices.ContainsFunc(out.Clients, func(r api.VersionRow) bool { return r.MCPUnknown > 0 }) {
 		fmt.Fprintf(x.out, "\n%s: an open session whose MCP process has not named its version. One older than v0.5.1 does so only "+
-			"when it asks, replies or records; there may also be no MCP process. The result does not count it.\n", notHeard)
+			"when it asks, replies or records; there may also be no MCP process.\n", notHeard)
 	}
 	return nil
 }
@@ -73,7 +81,8 @@ func machines(hosts []string) string {
 	return strings.Join(hosts, ", ")
 }
 
-// mcpCell lists the versions of the MCP processes of the open sessions; "" when none is open.
+// mcpCell lists the versions of the MCP processes of the open sessions, and the last one known from
+// a closed session.
 func mcpCell(r api.VersionRow) string {
 	var vs []string
 	for _, v := range r.MCPVersions {
@@ -82,6 +91,9 @@ func mcpCell(r api.VersionRow) string {
 	if r.MCPUnknown > 0 {
 		vs = append(vs, notHeard)
 	}
+	if r.LastMCPVersion != nil {
+		vs = append(vs, "last "+cmp.Or(*r.LastMCPVersion, "sent no version"))
+	}
 	return strings.Join(vs, ", ")
 }
 
@@ -89,10 +101,23 @@ func mcpCell(r api.VersionRow) string {
 func versionResult(r api.VersionRow, server string) string {
 	switch r.State {
 	case api.VersionCurrent:
-		if r.MCPUnknown > 0 {
-			return "up to date (the client; MCP " + notHeard + ")"
-		}
 		return "up to date"
+	case api.VersionMCPUnknown:
+		const head = "the client is up to date, its MCP process is unknown now"
+		if r.LastMCPVersion == nil {
+			return head
+		}
+		last := cmp.Or(*r.LastMCPVersion, "one that sends no version")
+		if last != r.ClientVersion {
+			return head + " (last: " + last + "); restart the agent session if it still runs"
+		}
+		return head + " (last: " + last + ")"
+	case api.VersionOutdatedWas:
+		where := "from this person"
+		if r.NewerWhere == api.NewerOnMachine {
+			where = "on this machine"
+		}
+		return "outdated when last seen; " + r.NewerVersion + " seen since " + where
 	case api.VersionOutdated:
 		return "outdated: run `teamx update`"
 	case api.VersionRestart:

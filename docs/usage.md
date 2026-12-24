@@ -106,20 +106,24 @@ Bob    codex   desk     v0.3.8   -       9d ago         outdated: run `teamx upd
 
 A person has a row per agent, and one more for each machine in another state; machines in the same state share
 a row. CLIENT is what the hooks of the latest session there ran. MCP is what the MCP processes of the open
-sessions run, as they said themselves (`not heard from`: a process has not said it; one older than v0.5.1 does so
+sessions run, as they said themselves (`last`: known from a closed session; `not heard from`: a process has not said it; one older than v0.5.1 does so
 only when it asks, replies or records). A session is open until it ends, or for 2 hours after its last event.
+LAST SEEN is of the agent; a later request of the person without an agent is added as `(the person: …)`.
 
 | Result | Meaning |
 |---|---|
-| up to date | the client is not older than the server, nor is a running MCP process older than the client; with `not heard from` this is known of the client only |
-| outdated | the client is older: `teamx update` |
+| up to date | the client and the MCP processes of its open sessions are known, and none is old |
+| the client is up to date, its MCP process is unknown now | no session is open, or an MCP process has not named its version, or a session closed for being idle within the last 7 days ran an older one, which may still run. `last` is the last version known: if it is older and that session still runs, restart it |
+| outdated | the client is older than the server: `teamx update` |
+| outdated when last seen; vX seen since on this machine / from this person | no session of this agent is open, and a newer client was seen after it: from another agent on the machine, or from the person elsewhere or in a terminal. The agent may run another binary, so its own version stays as it was last seen |
 | restart needed | the client is up to date, but an open session still runs an older MCP process: restart that agent session |
 | development build | the client, its MCP process or the server is not a release: nothing to compare |
 | no data: the client did not send a version | the server records versions, and the last request named none (clients before v0.3.1) |
 | no data: last seen before the server recorded versions | the last session is older than the server's v0.4.1; for a person without a session, v0.5.1 |
 
 A person without a session (only the terminal commands, or MCP without hooks) is shown with the version of their last
-request that writes. A private session sends nothing about itself here either.
+request that writes. After an agent crashed, `restart needed` may stay for up to 2 hours; if the server was rolled back
+to a version before v0.5.1 for a while, the reason of a session it recorded meanwhile may be wrong until the session's next event. A private session sends nothing about itself here either.
 
 ## Overlaps
 
